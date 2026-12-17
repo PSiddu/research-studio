@@ -28,3 +28,20 @@ The handoff inspected project role files and selected user-level settings withou
 Keep Sol at medium for the lead and inherit it for delegated implementation. Keep high available for architecture and correctness-critical review, with medium for bounded routine reviews. Keep the normal tier. Prefer top-level delegation with one active worker, or two only for required independent investigations. Send scoped files, expected output and the pinned findings. Avoid loading old traces or repeating full suite checks per role without a distinct verification purpose. If a configuration cap is wanted, validate the documented concurrency key against the installed client before applying it. Savings are unmeasured.
 
 The active skill on disk still describes an unconditional three-role loop for significant work and full verification on each cycle. The updated AGENTS.md favors single-agent routine work, targeted testing and reassessment after two failed attempts. Align the mode triggers and verification handoffs before relying on automatic delegation. Maintain one authoritative skill and keep role files focused on role-specific behavior.
+
+## Quick mode as the default (2026-12-17)
+
+- Decision: the user chose a strong-model pass with Python verification over continued pipeline tuning, after one `gpt-6.2-sol` call scored 18/21 with 0 wrong in ~3 min against the pipeline's 14/21 with 3 wrong in over 20 min on the ICW script.
+- Kept: Python-owned anchoring, source observation, call ceilings and reports. Second opinions are blind, so the second check cannot anchor on the first verdict. Disagreement is surfaced rather than resolved by a third vote.
+- Rejected:
+  - Majority voting: it costs more calls and hides real uncertainty.
+  - Splitting only at "standalone" paragraphs: on the ICW script that produced a 32-unit part, and preceding text passed as context covers the same need.
+  - Dropping thorough mode: it is still the only path with quote-level evidence contracts and benchmark coverage.
+
+## Quick mode simplified (2026-12-17)
+
+- Decision: check the whole script in one strong call, then run one batched blind second check, only for Contradicted or Misleading verdicts. The live per-part, per-claim design matched single-call accuracy but would cost about $2.5 per script against $0.16, and was no faster: part calls still took 60–125 s each.
+- Rejected:
+  - Re-checking Insufficient verdicts or Supported verdicts without an observed source: this was most of the cost, and those verdicts do not prompt script changes. Sources the model's own search did not return are labeled unverified instead.
+  - Parallel parts for normal scripts: they are kept only above 30,000 characters.
+

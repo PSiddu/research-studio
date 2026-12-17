@@ -184,3 +184,53 @@ After the fixes (development reruns of segment 6):
 Fresh controls on the final rules: scope-traps 4/4 claims plus the non-factual line; broad-narrow 4/4 plus the non-factual line. Segments other than 6 were not rerun on the final build.
 
 Contradiction escalation (build b95099339cc29ad5): an unscoped claim the checker calls Contradicted now needs independent Critic confirmation. In the segment 13 rerun, the two false contradictions (the Toronto route and open-ocean exposure) became Insufficient, with no false Contradicted. In the segment 1 rerun, the false "imagined decades before the US existed" contradiction became Insufficient, with 5/5 reviewed and no Incomplete. Final ledger reservations were $5.760356 of $6.220900. The task total is $9.539456 of the user's $10.
+
+## Single-call baselines (ledger `391a53d1…`, $1 user grant, 2026-12-17)
+
+Question: does the multi-agent pipeline beat pasting the script into one chat call? `evals/baseline.py` sent the ICW script (no answer key) in one guarded Responses call per arm, asking for a verdict on every factual claim. Scores against the same 21 graded keys; details in `.evals/loops/391a53d1803c485685b4bdd7ef6f3a42/scores.md`. Reserved $0.774 (upper bound), estimated actual ≈ $0.30.
+
+| Arm | Correct | Miss | Wrong | Errors flagged (of 3) | Time |
+|---|---|---|---|---|---|
+| App, full run on older build | 14 | 4 | 3 | 2 | ~20+ min |
+| gpt-4.1-mini, no search | 15 | 4 | 2 | 0 | 40 s |
+| gpt-4.1-mini, search allowed (used none) | 17 | 2 | 2 | 0 | 41 s |
+| gpt-6.2-sol medium, no search | 17 | 4 | 0 | 2 | 198 s |
+| gpt-6.2-sol medium, 1-search cap | 18 | 3 | 0 | 3 | 185 s |
+
+Confirmed: the mini baselines rubber-stamp (every claim Supported); because the key is mostly true claims, raw "correct" counts flatter them. A single Sol call matched or beat the app on every metric here, including finding the September 2026 Guinness record. Baseline sources are unverified: two arms cited 20–33 URLs without performing any search. Limits: one run per arm, lead-scored, one script; the app figure predates the latest fixes.
+
+## Quick mode live run (ledger `391a53d1…`, user added $1, 2026-12-17)
+
+One guarded run of `quick.py` on the ICW script (`evals/quick_live.py`, tag `icw-quick-1`). Each request reserved its worst case before dispatch and was then trued down to its usage-based cost in `request-N.actual`. Details: `.evals/loops/391a53d1803c485685b4bdd7ef6f3a42/scores.md` and `quick-icw-quick-1/`.
+
+- First pass: 17 correct, 3 safe misses (Misleading nuances) and 1 wrong-listed split on the 4,800 km claim; the lenient score is 18/3/0. It caught all 3 script errors. That accuracy is the same tier as the single Sol call.
+- Second checks: 6 of 38 ran; 32 were refused by the dollar guard, so the run is incomplete.
+- Cost: $0.85 actual for 13 calls. A full run would project to about $2.5, roughly 15× the single call, mostly from second checks at about $0.05 each.
+- Speed: part calls took 60–125 s each, because reasoning time does not shrink much with a smaller input. Total time was 317 s under guard-limited concurrency. An unguarded run is estimated at about 3 min, which is no faster than the single call's 185 s.
+- Conclusion (lead-scored, one run): splitting plus per-claim second checks did not improve accuracy or speed over one strong call, and it costs far more.
+
+## Simplified quick mode live run (tag `icw-quick-2`, user added $0.50, 2026-12-17)
+
+The run used 1 check call and 1 batched blind second check, and finished complete in 217 s for $0.249 actual.
+
+Lead-scored on 21 graded claims:
+
+| Result | Count | Claims |
+|---|---|---|
+| Correct | 19 | includes all 3 script errors |
+| Miss | 1 | 4,800 km rated Misleading as "not one continuous route" |
+| Wrong-listed | 1 | Gallatin's "four canals" rated Contradicted, because the Dismal Swamp canal already operated in 1808. Defensible, but against the key. Both checks relied on memory, so it is labeled "unconfirmed". |
+
+Compared with the single Sol call (18/3/0, $0.16, 185 s) and the old pipeline (14/4/3, over 20 min), this is the best accuracy so far at a modest cost. The second check adds about $0.085 and 49 s and flags uncertainty, with 2 disputes and 8 unconfirmed. Many sources were memory-only. This is one run on one script; variance is unmeasured.
+
+## Editor run by the user (quick mode, 2026-12-17)
+
+The user ran the full ICW .docx in the editor: planning notes, the actual script, sources and music credits, 15,247 characters in all. The run was complete in 2 calls with 57 claims. The report is in the user's Downloads (`fact-check-report.md`); it is not copied here.
+
+Lead-scored on the 21 graded keys, this was the best result so far: 20 correct, 0 misses, 1 wrong-listed and all 3 script errors caught.
+
+- The wrong-listed claim is Gallatin's "only four canals", rated Contradicted on both checks and confirmed in both live quick runs. The objection is that the Dismal Swamp canal already operated in 1808. The key may be too strict here, but it was left unchanged per the evaluation rules.
+- Issues seen:
+  - Duplicated note sentences are labeled "No checkable factual claim identified" even when the same fact was checked elsewhere.
+  - The music-credit lines were fact-checked (Q56, Q57).
+

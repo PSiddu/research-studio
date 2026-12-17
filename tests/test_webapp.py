@@ -159,7 +159,7 @@ class ServerTests(TestCase):
         return response.status, json.loads(raw) if kind.startswith("application/json") else raw
 
     def test_check_lifecycle_and_report(self):
-        status, job = self.call("POST", "/api/checks", {"text": TEXT, "call_limit": 50})
+        status, job = self.call("POST", "/api/checks", {"text": TEXT, "call_limit": 50, "mode": "thorough"})
         self.assertEqual(status, 202)
         job = self.wait(job["id"])
         self.assertEqual(job["status"], "done")
@@ -235,6 +235,37 @@ class ServerTests(TestCase):
         if response.status == 200:
             self.assertEqual(response.getheader("X-Frame-Options"), "DENY")
 
+    def test_quick_mode_lifecycle_report_and_partials(self):
+        self.app.runner = DemoRunner(delay=0.05)
+        text = ("The canal opened in 1829 after many years.\n\nI think boats are fun.\n\n"
+                "The river runs two thousand miles long.\n")
+        self.assertEqual(self.call("POST", "/api/checks", {"text": text, "mode": "bogus"})[0], 400)
+        status, job = self.call("POST", "/api/checks", {"text": text, "call_limit": 20})
+        self.assertEqual((status, job["mode"]), (202, "quick"))
+        partials = []
+        for _ in range(400):
+            view = self.call("GET", f"/api/checks/{job['id']}")[1]
+            if view["status"] != "running":
+                break
+            if view["partial"]:
+                partials.append(view["partial"])
+            if view["estimate"]:
+                self.assertTrue(1 <= view["estimate"]["percent"] <= 99)
+            time.sleep(0.02)
+        self.assertEqual(view["status"], "done")
+        result = view["result"]
+        self.assertEqual(result["mode"], "quick")
+        self.assertEqual(view["estimate"], {"percent": 100, "seconds_left": 0})
+        self.assertEqual(len(result["comments"]), 2)
+        for c in result["comments"]:
+            self.assertEqual(text[c["start"]:c["end"]], c["wording"])
+            self.assertFalse(c["preliminary"])
+        self.assertTrue(any(s["text"] == "I think boats are fun." for s in result["skipped"]))
+        self.assertTrue(all(p["live"] and not p["complete"] for p in partials))
+        status, report = self.call("GET", f"/api/checks/{job['id']}/report.md")
+        self.assertEqual(status, 200)
+        self.assertIn(b"quick mode", report)
+
     def test_text_import_normalizes_line_endings(self):
         encoded = base64.b64encode(b"One.\r\nTwo.\rThree.").decode()
         data = self.call("POST", "/api/import", {"name": "a.txt", "data": encoded})[1]
@@ -243,7 +274,7 @@ class ServerTests(TestCase):
     def test_running_check_streams_partial_results(self):
         self.app.runner = DemoRunner(delay=0.1)
         text = "\n".join(f"Fact number {i} is stated here plainly." for i in range(9))
-        job = self.call("POST", "/api/checks", {"text": text})[1]
+        job = self.call("POST", "/api/checks", {"text": text, "mode": "thorough"})[1]
         seen = []
         for _ in range(400):
             view = self.call("GET", f"/api/checks/{job['id']}")[1]

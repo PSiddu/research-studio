@@ -77,11 +77,11 @@ class Run(ReviewPass):
     previous: ReviewPass | None = None
 
 
-async def invoke(agent, payload, audit, runner=Runner.run, *, observe=None):
+async def invoke(agent, payload, audit, runner=Runner.run, *, observe=None, timeout=120):
     try:
         result = await asyncio.wait_for(
             runner(agent, json.dumps(payload, ensure_ascii=False), max_turns=4),
-            timeout=120,
+            timeout=timeout,
         )
         calls = list(searches(agent.name, result))
         audit.extend(calls)

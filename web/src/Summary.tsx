@@ -17,6 +17,8 @@ const KIND: Record<string, string> = {
   heading: "Heading",
   citation: "Citation",
   unaccounted: "Couldn't process",
+  "no-claim": "No claim found",
+  unplaced: "Claim not matched",
 };
 
 export function Summary({ doc, hidden, showResolved, onToggle, onShowResolved, onFocus, onSkipped }: Props) {
@@ -80,6 +82,16 @@ export function Summary({ doc, hidden, showResolved, onToggle, onShowResolved, o
               ))}
             </ul>
           ) : null}
+        </div>
+      ) : null}
+      {doc.unplaced?.length ? (
+        <div className="skipped">
+          <p className="muted small">{doc.unplaced.length} claim{doc.unplaced.length === 1 ? "" : "s"} couldn't be matched to the script's wording:</p>
+          <ul>
+            {doc.unplaced.map((u) => (
+              <li key={u.id} title={u.explanation}><span className="kind">{u.agreement === "disputed" ? "Checks disagree" : u.verdict}</span> {u.assertion}</li>
+            ))}
+          </ul>
         </div>
       ) : null}
       {doc.lastCheck ? (

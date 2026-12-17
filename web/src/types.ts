@@ -11,6 +11,7 @@ export interface Evidence {
   stance: "supports" | "contradicts" | "context" | "qualifies";
   passage: string;
   relevance: string;
+  observed?: boolean;
 }
 
 export interface Review {
@@ -36,6 +37,7 @@ export interface ServerComment {
   correction: string | null;
   evidence: Evidence[];
   review: Review | null;
+  agreement?: string;
 }
 
 export interface ServerSkipped {
@@ -54,6 +56,21 @@ export interface CheckResult {
   units: number;
   comments: ServerComment[];
   skipped: ServerSkipped[];
+  mode?: Mode;
+  parts?: number;
+  parts_done?: number;
+  unplaced?: Unplaced[];
+}
+
+export type Mode = "quick" | "thorough";
+
+export interface Unplaced {
+  id: string;
+  quote: string;
+  assertion: string;
+  verdict: Verdict;
+  explanation: string;
+  agreement?: string;
 }
 
 export interface Job {
@@ -63,6 +80,12 @@ export interface Job {
   result: CheckResult | null;
   partial: CheckResult | null;
   progress: { used: number; limit: number; stage: string };
+  estimate?: Estimate | null;
+}
+
+export interface Estimate {
+  percent: number;
+  seconds_left: number | null;
 }
 
 export interface ChatSource {
@@ -102,6 +125,7 @@ export interface Doc {
   text: string;
   comments: DocComment[];
   skipped: Skip[];
+  unplaced?: Unplaced[];
   lastCheck: { complete: boolean; calls_used: number; call_limit: number; jobId: string; at: string } | null;
 }
 
@@ -119,4 +143,6 @@ export interface Health {
   model: string;
   max_calls: number;
   max_characters: number;
+  strong_model?: string;
+  quick_default_calls?: number;
 }

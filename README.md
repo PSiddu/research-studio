@@ -36,6 +36,17 @@ inspect the returned Run object for full per-stage source lists. The report
 contains only the call metadata and evidence used. Treat model-generated prose,
 titles, passages and links as untrusted. Verify important claims manually.
 
+## Quick mode
+
+The editor's default check, and `python main.py --quick --file script.docx` on the command line, uses a strong model (`gpt-6.2-sol` by default; override with `OPENAI_STRONG_MODEL`):
+
+- One call checks the whole script with web search.
+- Every quoted claim is located in your text.
+- Cited pages are marked "unverified" unless the model's own search returned them.
+- One blind second call re-checks every claim marked false or misleading, and disagreements are flagged.
+
+It normally takes 2 calls and a few minutes. The original claim-by-claim pipeline is still available as Thorough mode (⚙ in the editor, or omit `--quick`).
+
 ## Web editor
 
 A local, Google Docs-style editor for scripts. Paste or type a script (or open a

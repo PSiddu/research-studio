@@ -66,6 +66,31 @@ The prior task left uncommitted application, prompt, test and evaluation work in
 
 `python -m webapp.server` serves a Google Docs-style editor (React app in `web/`, built to `web/dist`). Claims become margin comments; each comment has its own chat with the user-approved Comment Discussion role (`webapp/chat.py`, `prompts/comment_chat.md`), which may search but never changes verdicts and can offer a paragraph re-check. `--demo` fabricates labeled results with no API calls. Results stream in: `run_script` gained an optional read-only `on_script` hook (the only pipeline change; benchmark parity unchanged), and the server snapshots the live run on every agent call. Claims appear as "Checking…" after extraction and fill in as preliminary verdicts until the check finishes. Build digest (`cat *.py prompts/*.md`) is now `a06ebc929d2652015…`. 189 Python tests pass (16 in `tests/test_webapp.py`, one paid skip), 10 frontend tests pass (`cd web && npm test`), dev benchmark parity holds. The independent review found a blocking defect, now fixed: per-job event loops would break the SDK's shared HTTP client after the first call, so all jobs and chats now run on one long-lived loop. Its other fixes cover discussion loss on re-check, wrong incomplete messages, CRLF files, chat poisoning, framing headers and the sentence cap. Exercised in a browser in demo mode only; no live check or chat has run through the web app yet. Known gap: typing a character that matches the start of a highlighted sentence, immediately before it, can falsely mark that comment outdated (single-region diff).
 
+## Quick mode (2026-12-17) — simplified; live verified on one script
+
+The first quick design was measured live (see EVALUATION_RESULTS "Quick mode live run"). It split the script into about 10-sentence parts and ran per-claim second opinions. Its accuracy matched the single Sol call, but a full run would cost about $2.5 and was no faster. The user then chose the simpler design that `quick.py` now implements:
+
+1. One `gpt-6.2-sol` call (medium reasoning, web search, 20k output cap) checks the whole script. Only scripts over 30,000 characters are split at paragraph breaks, with the previous 1,200 characters passed as context.
+2. Python:
+   - anchors each quote to exact offsets, listing quotes it cannot place;
+   - lists every sentence without a claim;
+   - labels a cited source "unverified" unless that call's completed search returned it.
+3. One blind batched second check (`prompts/second_opinion.md`, up to 30 claims per call, 12k output cap) re-examines every Contradicted or Misleading verdict. It is not told the first verdict. `reconcile()` labels each claim confirmed, disputed ("Checks disagree"), unconfirmed or failed. Supported and Insufficient verdicts are not re-checked.
+4. Defaults: 12 calls, at most 60. A normal script takes 2 calls.
+5. Progress: `quick.time_estimate()` projects percent and time left from script length using today's measured timings (check about 25 s + 0.016 s per character; second check about 20 s + 1.8 s per flagged claim) and corrects itself once the check call ends. It never shows 100% early. The editor shows a progress bar with the time left. Thorough mode's estimate uses the rate at which claims finish.
+
+Verified offline:
+- 200 tests pass (`tests/test_quick.py` has 11) with one paid skip.
+- Dev benchmark parity is exact.
+- Frontend tests pass at 9/9 and the build succeeds.
+- A guard dry run made 2 calls.
+
+Live ICW run (`icw-quick-2`): 19 correct, 1 miss and 1 arguable wrong out of 21; all 3 script errors caught; complete in 217 s for $0.25 (see EVALUATION_RESULTS). The ledger `391a53d1…` now has $2.50 granted and $1.8701 charged. Next options: 👍/👎 feedback capture to grow an evaluation set, and testing on a second script.
+
+## Baseline comparison and speed (2026-12-17)
+
+A single gpt-6.2-sol call with one search scored 18/21 correct, 0 wrong and flagged all 3 script errors in ~3 min for ~$0.16; the app's last full run scored 14/21 with 3 wrong in ~20+ min (see EVALUATION_RESULTS "Single-call baselines"). gpt-4.1-mini single calls approved every claim. Product direction is pending the user's decision. Speed-up work is paused: `script_parts.py` (paragraph splitter that only cuts at standalone paragraphs, plus a concurrent runner) exists but is untested and not wired into the server or CLI. Live per-request latency measured from ledger timestamps: median 3.4 s, mean 5.1 s, all sequential.
+
 ## Long-script round (2026-12-17, user's Intracoastal Waterway script)
 
 Input: the "Actual Script" section of the user's .docx (1,510 words, 62 units), `.evals/icw/`. Pre-registered expectations are in `.evals/icw/icw-expected.json`. The device sandbox kills any process after 180 s, so the live run used 13 consecutive guarded segments split at paragraph breaks; on the user's Mac one CLI run works. An offline single-run simulation of all 62 units completed in 181 calls.

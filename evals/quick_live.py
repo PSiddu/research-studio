@@ -1,0 +1,177 @@
+"""One guarded live quick-mode run, charged to a baseline ledger.
+
+Every request is checked against the authorized shape and its worst-case cost
+is reserved (request-N.cost) before dispatch. After the response, the
+usage-based cost is written to request-N.actual and replaces the reservation in
+the running total. A request that does not fit the remaining grant waits for
+in-flight requests to settle; if none are in flight it is refused.
+
+    .venv/bin/python -m evals.quick_live <LEDGER> --file F --sha256 H --tag icw-quick-1
+
+The script is the only input. Expected answers are never read here.
+"""
+
+import argparse
+import asyncio
+from dataclasses import asdict, replace
+from hashlib import sha256
+import json
+from pathlib import Path
+import time
+
+from dotenv import load_dotenv
+import httpx2 as httpx
+
+from evals.baseline import ROOT, URL, locked
+from evals.cost import estimate, reservation_microdollars
+
+MODEL = "gpt-6.2-sol"
+EFFORT = "medium"
+OUTPUT_LIMITS = {20000, 12000}
+MAX_REQUEST_BYTES = 60_000
+MARGIN = 50_000  # microdollars: one extra search fee plus context beyond the bound.
+
+
+def charged(directory):
+    """Settled cost where known, otherwise the pre-dispatch reservation."""
+    total = 0
+    for cost in directory.glob("request-*.cost"):
+        actual = cost.with_suffix(".actual")
+        total += int((actual if actual.exists() else cost).read_text())
+    return total
+
+
+def approve(request):
+    if request.method != "POST" or str(request.url) != URL or len(request.content) > MAX_REQUEST_BYTES:
+        raise ValueError("Request outside the authorized quick run")
+    body = json.loads(request.content)
+    tools = body.get("tools") or []
+    if (body.get("model") != MODEL or body.get("reasoning", {}).get("effort") != EFFORT
+            or body.get("max_output_tokens") not in OUTPUT_LIMITS
+            or body.get("store") is not False or body.get("service_tier") != "default"
+            or body.get("max_tool_calls") != 1 or body.get("stream")
+            or len(tools) != 1 or tools[0].get("type") != "web_search"):
+        raise ValueError("Request outside the authorized quick run")
+    return reservation_microdollars(MODEL, len(request.content), body["max_output_tokens"], 1) + MARGIN
+
+
+class Guard:
+    def __init__(self, directory, limit):
+        self.directory, self.limit = directory, limit
+        self.changed = asyncio.Condition()
+        self.inflight = 0
+        self.settled = []
+
+    async def on_request(self, request):
+        charge = approve(request)
+        async with self.changed:
+            while charged(self.directory) + charge > self.limit:
+                if not self.inflight:
+                    raise ValueError("Quick run dollar budget exhausted")
+                await self.changed.wait()
+            index = len(tuple(self.directory.glob("request-*.cost")))
+            with (self.directory / f"request-{index}.cost").open("x") as stream:
+                stream.write(str(charge))
+            self.inflight += 1
+        request.extensions["ledger_index"] = index
+
+    async def on_response(self, response):
+        index = response.request.extensions.get("ledger_index")
+        if index is None:
+            return
+        try:
+            await response.aread()
+            if response.status_code == 200:
+                data = response.json()
+                usage = data["usage"]
+                searches = sum(1 for item in data.get("output", ()) if item.get("type") == "web_search_call")
+                cost = estimate(MODEL, input_tokens=usage["input_tokens"],
+                                output_tokens=usage["output_tokens"], searches=searches,
+                                cached_input_tokens=usage["input_tokens_details"]["cached_tokens"])
+                micro = max(1, round(cost * 1_000_000))
+                (self.directory / f"request-{index}.actual").write_text(str(micro))
+                self.settled.append({"request": index, "usd": round(cost, 6), "searches": searches,
+                                     "input": usage["input_tokens"], "output": usage["output_tokens"]})
+            # Error responses keep their full reservation (conservative).
+        finally:
+            async with self.changed:
+                self.inflight -= 1
+                self.changed.notify_all()
+
+
+async def guarded_quick(directory, limit, text, *, transport=None, concurrency=4, call_limit=12,
+                        progress=None):
+    from agents import OpenAIProvider, RunConfig, Runner
+    from openai import AsyncOpenAI
+    import quick
+
+    guard = Guard(directory, limit)
+    http = httpx.AsyncClient(event_hooks={"request": [guard.on_request], "response": [guard.on_response]},
+                             follow_redirects=False, trust_env=False, transport=transport, timeout=600)
+    async with http, AsyncOpenAI(base_url="https://api.openai.com/v1", http_client=http,
+                                 max_retries=0) as client:
+        config = RunConfig(model_provider=OpenAIProvider(openai_client=client, use_responses=True,
+                                                         use_responses_websocket=False),
+                           tracing_disabled=True)
+
+        async def run_agent(agent, raw, max_turns):
+            bounded = agent.clone(model_settings=replace(
+                agent.model_settings, store=False,
+                extra_body={"service_tier": "default", "max_tool_calls": 1}))
+            return await Runner.run(bounded, raw, max_turns=max_turns, run_config=config)
+
+        run = await quick.run_quick(text, run_agent, concurrency=concurrency, call_limit=call_limit,
+                                    progress=progress)
+    return run, guard
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("ledger")
+    parser.add_argument("--file", type=Path, required=True)
+    parser.add_argument("--sha256", required=True)
+    parser.add_argument("--tag", required=True)
+    args = parser.parse_args(argv)
+    load_dotenv()
+    import quick
+    from scripts import receipt
+
+    directory = ROOT / args.ledger
+    grant = json.loads((directory / "baseline-grant.json").read_text())
+    if grant.get("quick_live", {}).get("single_use_tag") != args.tag:
+        raise SystemExit("Tag is not authorized for this ledger")
+    if quick.STRONG_MODEL != MODEL or quick.STRONG_EFFORT != EFFORT:
+        raise SystemExit("Strong model settings differ from the authorization")
+    raw = args.file.read_bytes()
+    if sha256(raw).hexdigest() != args.sha256:
+        raise SystemExit("Script differs from its pinned SHA-256")
+    text = raw.decode("utf-8")
+    out = directory / f"quick-{args.tag}"
+    with locked(directory):
+        out.mkdir()  # Fails if the tag already ran.
+        before = charged(directory)
+        started = time.monotonic()
+
+        def progress(used, limit, stage):
+            print(f"[{time.monotonic() - started:6.1f}s] calls {used}/{limit} · {stage} · "
+                  f"charged ${charged(directory) / 1e6:.4f}", flush=True)
+        error, run, guard = None, None, None
+        try:
+            run, guard = asyncio.run(guarded_quick(directory, grant["total_microdollars"], text,
+                                                   progress=progress))
+        except Exception as exc:  # Type only; messages can echo request text.
+            error = type(exc).__name__
+        seconds = round(time.monotonic() - started, 1)
+        record = {"tag": args.tag, "input_sha256": args.sha256, "seconds": seconds, "error": error,
+                  "charged_microdollars": charged(directory) - before}
+        if run is not None:
+            record.update(complete=run.complete, calls_used=run.calls_used, parts=len(run.parts),
+                          failed_parts=run.failed_parts, settled=guard.settled,
+                          findings=[asdict(f) for f in run.findings])
+            (out / "report.md").write_text(quick.render_quick(run, receipt(text)))
+        (out / "run.json").write_text(json.dumps(record, indent=1, ensure_ascii=False))
+    print(json.dumps({k: v for k, v in record.items() if k not in ("findings", "settled")}, indent=1))
+
+
+if __name__ == "__main__":
+    main()

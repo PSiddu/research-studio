@@ -86,6 +86,11 @@ export const CommentCard = forwardRef<HTMLDivElement, Props>(function CommentCar
     >
       <div className="card-head">
         <span className={`badge tone-${tone}`} title={toneHint(tone)}>{toneLabel(tone)}</span>
+        {comment.agreement === "disputed" ? (
+          <span className="confirmed" title="First check's verdict">first check: {comment.verdict}</span>
+        ) : comment.agreement === "confirmed" ? (
+          <span className="confirmed" title="An independent second check reached the same verdict">✓✓</span>
+        ) : null}
         {comment.thread.some((m) => m.role !== "event") ? (
           <span className="count" title="Messages in this thread">
             {comment.thread.filter((m) => m.role !== "event").length} 💬
@@ -131,6 +136,7 @@ export const CommentCard = forwardRef<HTMLDivElement, Props>(function CommentCar
                     <li key={i}>
                       <span className={`stance stance-${e.stance}`}>{STANCE[e.stance]}</span>{" "}
                       <a href={e.url} target="_blank" rel="noopener noreferrer">{e.title}</a>
+                      {e.observed === false ? <span className="unverified" title="The model cited this page but its own search did not return it. It may not exist or may not say this.">unverified</span> : null}
                       <div className="passage">{e.passage}</div>
                       <div className="relevance">{e.relevance}</div>
                     </li>
@@ -143,7 +149,7 @@ export const CommentCard = forwardRef<HTMLDivElement, Props>(function CommentCar
 
           {review ? (
             <details className="review">
-              <summary>Independent reviewer's notes</summary>
+              <summary>{comment.agreement ? "Second check" : "Independent reviewer's notes"}</summary>
               <p>{review.assessment}</p>
               <Notes label="Confirmed" items={review.confirmed} />
               <Notes label="Context" items={review.context} />

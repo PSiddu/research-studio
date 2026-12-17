@@ -8,7 +8,15 @@ the existing conditional extraction fidelity check. Do not add application
 agents, LangChain, LangGraph or another orchestration framework. Approved
 exception (user, 2026-12-17): the web editor's Comment Discussion role
 (`webapp/chat.py`) answers questions about one finding. It never sets or
-changes a verdict; re-checks rerun the three-role script pipeline.
+changes a verdict; re-checks rerun the three-role script pipeline. Approved exception
+(user, 2026-12-17, "Strong pass + verify"): quick mode (`quick.py`) checks a
+script with one strong-model call (very long scripts are split at
+paragraph breaks) plus one batched blind second check of every claim judged
+Contradicted or Misleading, after a single strong-model call
+outscored the pipeline on the user's script. Python still owns anchoring, source
+observation labels, call budgets and reporting. The three-role pipeline stays
+available as thorough mode and remains the benchmarked path. A paragraph re-check
+in the editor uses the mode the user selected.
 
 ## Engineering workflow
 

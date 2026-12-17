@@ -1,0 +1,482 @@
+"""Quick mode: one strong-model pass per script part, then verification.
+
+Approved by the user on 2026-12-17 after a single strong-model call outscored the
+multi-stage pipeline on their script (docs/EVALUATION_RESULTS.md, "Single-call
+baselines"). The thorough pipeline in scripts.py is unchanged and still available.
+
+1. Strong pass. The script is split at paragraph breaks; every part is checked
+   by one strong-model call with web search. Earlier text is passed as
+   read-only context so references resolve across part boundaries.
+2. Anchoring. Python locates each returned quote in the script. A quote that
+   cannot be found is kept and marked unplaced, never silently dropped. Every
+   sentence without a claim is listed.
+3. Source check. A cited URL is marked observed only if it appeared in that
+   call's own web search results; anything else is labeled unverified.
+4. Blind second opinion. Claims judged Contradicted, Misleading or
+   Insufficient, and Supported claims with no observed source, are rechecked
+   by an independent call that is not told the first verdict. Disagreement is
+   reported as such rather than resolved by fiat.
+"""
+
+import asyncio
+from dataclasses import dataclass, field
+import os
+import re
+import time
+from typing import Literal
+
+from agents import Agent, ModelSettings, Runner, WebSearchTool
+from openai.types.shared import Reasoning
+
+from orchestrator import instructions_for, invoke
+from schemas import Record, Verdict
+from script_parts import split_parts
+from scripts import MAX_CHARACTERS, index_units
+from validation import WorkflowError, searches, source_key, validate_input
+
+STRONG_MODEL = os.getenv("OPENAI_STRONG_MODEL") or "gpt-6.2-sol"
+STRONG_EFFORT = os.getenv("OPENAI_STRONG_EFFORT", "medium") or None
+# One call checks the whole script. Only very long scripts (~5,000+ words) are
+# split, at paragraph breaks, into parts of about PART_UNITS sentences.
+SINGLE_CALL_CHARS = 30_000
+PART_UNITS = 150
+CONTEXT_CHARS = 1200
+CHECK_TIMEOUT = 600
+OPINION_TIMEOUT = 480
+OPINION_BATCH = 30      # claims re-checked together in one blind call
+DEFAULT_CONCURRENCY = 4
+MAX_CONCURRENCY = 8
+DEFAULT_CALL_LIMIT = 12
+MAX_CALL_LIMIT = 60
+FALSEISH = {"Contradicted", "Misleading"}
+
+
+class QuickSource(Record):
+    title: str
+    url: str
+    stance: Literal["supports", "contradicts", "context", "qualifies"]
+    note: str
+
+
+class QuickClaim(Record):
+    quote: str
+    claim: str
+    verdict: Verdict
+    explanation: str
+    correction: str | None
+    sources: list[QuickSource]
+
+
+class QuickCheck(Record):
+    claims: list[QuickClaim]
+
+
+class Opinion(Record):
+    id: str
+    verdict: Verdict
+    explanation: str
+    sources: list[QuickSource]
+
+
+class Opinions(Record):
+    opinions: list[Opinion]
+
+
+def strong_agent(name, prompt, output, max_tokens):
+    return Agent(
+        name=name, model=STRONG_MODEL, instructions=instructions_for(prompt), output_type=output,
+        tools=[WebSearchTool()],
+        model_settings=ModelSettings(
+            max_tokens=max_tokens,
+            reasoning=Reasoning(effort=STRONG_EFFORT) if STRONG_EFFORT else None,
+            response_include=["web_search_call.action.sources"]),
+    )
+
+
+# Output caps include reasoning tokens. A ~10-sentence part used well under this.
+checker = strong_agent("Quick Checker", "quick_check.md", QuickCheck, 20000)
+second_opinion = strong_agent("Second Opinion", "second_opinion.md", Opinions, 12000)
+
+
+# ---- Source observation ---------------------------------------------------
+
+def observed_urls(result):
+    """Keys of URLs returned by this call's completed web searches. Pages the model
+    chose to open, and citation annotations, are not evidence that a search saw them
+    (same rule as validation.searches)."""
+    keys = set()
+    for call in searches("quick", result):
+        if call.status != "completed":
+            continue
+        for url in call.urls or ():
+            try:
+                keys.add(source_key(url))
+            except WorkflowError:
+                continue
+    return keys
+
+
+def mark_sources(sources, observed):
+    """Safe URLs only; each labeled by whether its own call's search saw it."""
+    rows, seen = [], set()
+    for source in sources:
+        try:
+            key = source_key(source.url)
+        except WorkflowError:
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        rows.append({"title": source.title, "url": key, "stance": source.stance,
+                     "note": source.note, "observed": key in observed})
+    return rows
+
+
+# ---- Anchoring --------------------------------------------------------------
+
+FOLD = str.maketrans({"‘": "'", "’": "'", "‚": "'", "‛": "'", "“": '"', "”": '"', "„": '"',
+                      "‟": '"', "–": "-", "—": "-", "‐": "-", "‑": "-", " ": " "})
+
+
+def folded(text):
+    """Text with typographic variants folded, whitespace collapsed and case folded,
+    plus a map from each folded index back to the original index."""
+    chars, mapping = [], []
+    space = False
+    for index, char in enumerate(text.translate(FOLD)):
+        if char.isspace():
+            if not space and chars:
+                chars.append(" ")
+                mapping.append(index)
+            space = True
+            continue
+        space = False
+        for piece in char.casefold():  # casefold can expand ("ß" -> "ss").
+            chars.append(piece)
+            mapping.append(index)
+    return "".join(chars), mapping
+
+
+def anchor(text, quote, start_from=0):
+    """(start, end) of quote in text, preferring matches at or after start_from."""
+    quote = quote.strip()
+    if not quote:
+        return None
+    for begin in (start_from, 0):
+        found = text.find(quote, begin)
+        if found != -1:
+            return found, found + len(quote)
+    haystack, mapping = folded(text)
+    needle, _ = folded(quote)
+    needle = needle.strip()
+    if not needle:
+        return None
+    for begin in (start_from, 0):
+        offset = next((i for i, original in enumerate(mapping) if original >= begin), len(mapping))
+        found = haystack.find(needle, offset)
+        if found != -1:
+            end = mapping[found + len(needle) - 1] + 1
+            return mapping[found], end
+    return None
+
+
+# ---- Run state ----------------------------------------------------------------
+
+@dataclass
+class Finding:
+    id: str
+    part: int
+    start: int | None
+    end: int | None
+    quote: str
+    claim: str
+    verdict: str
+    explanation: str
+    correction: str | None
+    sources: list
+    needs_second: bool
+    second: dict | None = None
+    agreement: str = "not_needed"   # confirmed, disputed, unconfirmed, resolved, pending, failed, skipped
+
+    @property
+    def final_verdict(self):
+        """The verdict to show. A disputed claim keeps no single verdict."""
+        if self.agreement == "resolved" and self.second:
+            return self.second["verdict"]
+        return self.verdict
+
+
+@dataclass
+class QuickRun:
+    text: str
+    findings: list[Finding] = field(default_factory=list)
+    failed_parts: dict[int, str] = field(default_factory=dict)
+    parts: list = field(default_factory=list)
+    parts_done: int = 0
+    calls_used: int = 0
+    call_limit: int = DEFAULT_CALL_LIMIT
+    finished: bool = False
+    started: float = field(default_factory=time.monotonic)
+    checked_at: float | None = None
+
+    @property
+    def complete(self):
+        return (self.finished and not self.failed_parts
+                and all(f.agreement not in ("pending", "failed", "skipped") for f in self.findings))
+
+
+# Measured on gpt-6.2-sol, medium reasoning (ICW script, 9,024 characters):
+# the check call took 169 s and the batched second check of 17 claims 49 s.
+CHECK_BASE_SECONDS = 25
+CHECK_SECONDS_PER_CHAR = 0.016
+SECOND_BASE_SECONDS = 20
+SECOND_SECONDS_PER_CLAIM = 1.8
+FLAGGED_PER_CHAR = 1 / 530   # about one Contradicted/Misleading claim per 530 characters
+
+
+def time_estimate(run, now=None):
+    """(percent, seconds_left) for a running quick check. An estimate: the model
+    reports no progress inside a call, so time is projected from script size and
+    corrected as each stage finishes. Never reports 100% before the run ends."""
+    now = time.monotonic() if now is None else now
+    if run.finished:
+        return 100, 0
+    elapsed = now - run.started
+    longest = max((len(p.text) for p in run.parts), default=len(run.text))
+    if run.checked_at is None:
+        check = CHECK_BASE_SECONDS + CHECK_SECONDS_PER_CHAR * longest
+        flagged = FLAGGED_PER_CHAR * len(run.text)
+        check = max(check, elapsed + 5)
+        total = check
+    else:
+        flagged = sum(1 for f in run.findings if f.needs_second)
+        total = run.checked_at - run.started
+    if flagged:
+        batch = min(flagged, OPINION_BATCH)
+        total += SECOND_BASE_SECONDS + SECOND_SECONDS_PER_CLAIM * batch
+    total = max(total, elapsed + 3)  # Running late: keep a small remainder, never 100%.
+    percent = max(1, min(99, round(100 * elapsed / total)))
+    return percent, max(0, round(total - elapsed))
+
+
+def needs_second(claim, sources):
+    """Only verdicts that would make the creator change the script are re-checked."""
+    return claim.verdict in FALSEISH
+
+
+def reconcile(first, second):
+    """How the blind second opinion relates to the first verdict. Agreement only
+    counts as confirmation when the second check's own search saw a source."""
+    other = second["verdict"]
+    seen = any(s["observed"] for s in second["sources"])
+    if first in FALSEISH:
+        if other in FALSEISH:
+            return "confirmed" if seen else "unconfirmed"
+        return "disputed" if other == "Supported" else "unconfirmed"
+    if first == "Supported":
+        if other == "Supported":
+            return "confirmed" if seen else "unconfirmed"
+        return "disputed" if other in FALSEISH else "unconfirmed"
+    if first == "Insufficient evidence":
+        # The first pass found nothing. A definitive answer backed by a page the
+        # second call actually saw is adopted and labeled as a single check.
+        if other in FALSEISH | {"Supported"} and seen:
+            return "resolved"
+        return "unconfirmed"
+    return "unconfirmed"
+
+
+# ---- Execution ----------------------------------------------------------------
+
+async def run_quick(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENCY,
+                    call_limit=DEFAULT_CALL_LIMIT, progress=None, on_update=None):
+    """Check `text` in quick mode. progress(used, limit, stage) and on_update(run)
+    are called on the event loop thread whenever the state changes."""
+    validate_input(text)
+    if not text.strip():
+        raise WorkflowError("Empty script.")
+    if len(text) > MAX_CHARACTERS:
+        raise WorkflowError(f"Script exceeds {MAX_CHARACTERS} characters. Split the input.")
+    if not 1 <= concurrency <= MAX_CONCURRENCY:
+        raise WorkflowError(f"Choose parallelism between 1 and {MAX_CONCURRENCY}.")
+    if not 1 <= call_limit <= MAX_CALL_LIMIT:
+        raise WorkflowError(f"Choose a call limit between 1 and {MAX_CALL_LIMIT}.")
+    run = QuickRun(text, call_limit=call_limit)
+    if len(text) <= SINGLE_CALL_CHARS:
+        run.parts = split_parts(text, 10**9)  # One part: the whole script.
+    else:
+        run.parts = split_parts(text, PART_UNITS, respect_dependencies=False)
+    if len(run.parts) > call_limit:
+        raise WorkflowError(f"The script has {len(run.parts)} parts; raise the call limit above that.")
+    slots = asyncio.Semaphore(concurrency)
+
+    def changed(stage):
+        if progress is not None:
+            progress(run.calls_used, run.call_limit, stage)
+        if on_update is not None:
+            on_update(run)
+
+    async def call(agent, payload, timeout, stage):
+        observed = set()
+        async with slots:
+            if run.calls_used >= run.call_limit:
+                raise WorkflowError("Call limit reached.")
+            run.calls_used += 1
+            changed(stage)
+            output = await invoke(agent, payload, [], runner, timeout=timeout,
+                                  observe=lambda result: observed.update(observed_urls(result)))
+        return output, observed
+
+    async def check(part):
+        before = text[max(0, part.start - CONTEXT_CHARS):part.start]
+        payload = {"script": part.text, "context_before": before}
+        output, error = None, None
+        for _ in range(2):  # One retry for transient or schema failures.
+            try:
+                output, observed = await call(checker, payload, CHECK_TIMEOUT, "Checking claims")
+                break
+            except WorkflowError as exc:
+                error = str(exc)
+        if output is None:
+            run.failed_parts[part.index] = error
+            run.parts_done += 1
+            changed("Checking claims")
+            return
+        cursor = 0
+        for claim in output.claims:
+            sources = mark_sources(claim.sources, observed)
+            try:
+                span = anchor(part.text, claim.quote, cursor)
+            except Exception:  # A malformed quote is reported unplaced, never fatal.
+                span = None
+            start = end = None
+            if span is not None:
+                start, end = part.start + span[0], part.start + span[1]
+                cursor = span[1]
+            run.findings.append(Finding(
+                f"Q{len(run.findings) + 1}", part.index, start, end, claim.quote, claim.claim,
+                claim.verdict, claim.explanation, claim.correction, sources,
+                needs_second(claim, sources)))
+        run.parts_done += 1
+        changed("Checking claims")
+
+    def excerpt(finding):
+        """The claim's paragraph, or the text around an unplaced quote's part."""
+        if finding.start is None:
+            part = run.parts[finding.part]
+            return part.text[:1500]
+        begin = text.rfind("\n", 0, finding.start) + 1
+        stop = text.find("\n", finding.end)
+        stop = len(text) if stop == -1 else stop
+        return text[max(begin, finding.start - 800):min(stop, finding.end + 400)]
+
+    async def second(batch):
+        payload = {"claims": [{"id": f.id, "claim": f.claim, "quote": f.quote,
+                               "context": excerpt(f)} for f in batch]}
+        try:
+            output, observed = await call(second_opinion, payload, OPINION_TIMEOUT, "Second check")
+        except WorkflowError:
+            for f in batch:
+                f.agreement = "failed"
+            changed("Second check")
+            return
+        answers = {o.id: o for o in output.opinions}
+        for f in batch:
+            answer = answers.get(f.id)
+            if answer is None:
+                f.agreement = "failed"
+                continue
+            f.second = {"verdict": answer.verdict, "explanation": answer.explanation,
+                        "sources": mark_sources(answer.sources, observed)}
+            f.agreement = reconcile(f.verdict, f.second)
+        changed("Second check")
+
+    tasks = []
+    try:
+        tasks = [asyncio.ensure_future(check(part)) for part in run.parts]
+        await asyncio.gather(*tasks)
+        run.checked_at = time.monotonic()
+        doubtful = [f for f in run.findings if f.needs_second]
+        batches = [doubtful[i:i + OPINION_BATCH] for i in range(0, len(doubtful), OPINION_BATCH)]
+        allowed = max(0, run.call_limit - run.calls_used)
+        for index, batch in enumerate(batches):
+            for f in batch:
+                f.agreement = "pending" if index < allowed else "skipped"
+        changed("Second check")
+        tasks = [asyncio.ensure_future(second(b)) for b in batches if b[0].agreement == "pending"]
+        await asyncio.gather(*tasks)
+    finally:
+        # Never leave paid calls running after cancellation or failure.
+        pending = [task for task in tasks if not task.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+    run.findings.sort(key=lambda f: (f.start if f.start is not None else run.parts[f.part].start, f.id))
+    run.finished = True
+    changed("Done")
+    return run
+
+
+def uncovered_units(run):
+    """Sentences with no anchored claim, and sentences of parts that failed."""
+    claimed = [(f.start, f.end) for f in run.findings if f.start is not None]
+    unplaced_parts = {f.part for f in run.findings if f.start is None}
+    rows = []
+    for unit in index_units(run.text):
+        start, end = unit.start, unit.start + len(unit.text)
+        part = next((p for p in run.parts if p.start <= start < max(p.end, p.start + 1)), None)
+        if part is not None and part.index in run.failed_parts:
+            rows.append((unit, "unaccounted", run.failed_parts[part.index]))
+        elif not any(s < end and start < e for s, e in claimed):
+            if part is not None and part.index in unplaced_parts:
+                rows.append((unit, "unplaced", "A claim from this section could not be matched "
+                             "to its exact wording; see the unplaced claims."))
+            else:
+                rows.append((unit, "no-claim", "No checkable factual claim identified."))
+    return rows
+
+
+LABEL = {"confirmed": "Confirmed by an independent second check.",
+         "disputed": "Independent checks disagree. Verify this claim yourself.",
+         "unconfirmed": "An independent second check could not confirm this verdict.",
+         "resolved": "Only the second check found evidence; treat as a single check.",
+         "failed": "The second check failed to run.",
+         "skipped": "No second check: the call limit was reached.",
+         "pending": "Second check still running."}
+
+
+def render_quick(run, receipt):
+    """Markdown report for a quick-mode run."""
+    status = "Complete" if run.complete else "INCOMPLETE"
+    lines = [f"# Script fact-check (quick mode) — {status}", "", receipt, "",
+             f"- Claims checked — {len(run.findings)}",
+             f"- AI calls — {run.calls_used}/{run.call_limit} (model {STRONG_MODEL})",
+             f"- Parts that failed — {len(run.failed_parts)}", "",
+             "Sources marked unverified were not returned by the model's own search in that call.",
+             "Source notes are model summaries, not verified quotations.", ""]
+    for f in run.findings:
+        verdict = "Disputed" if f.agreement == "disputed" else f.final_verdict
+        where = (f"characters [{f.start}, {f.end})" if f.start is not None
+                 else "quote not found in the script")
+        lines += [f"## {f.id} · {verdict}", "", f"> {f.quote}", "", f"*{where}*", "",
+                  f"**Claim** — {f.claim}", "", f.explanation, ""]
+        if f.correction:
+            lines += [f"**Suggested fix** — {f.correction}", ""]
+        for s in f.sources:
+            tag = "found in search" if s["observed"] else "unverified"
+            lines.append(f"- {s['stance']} · [{s['title']}](<{s['url']}>) ({tag}) — {s['note']}")
+        if f.second:
+            lines += ["", f"**Second opinion — {f.second['verdict']}** — {f.second['explanation']}"]
+            for s in f.second["sources"]:
+                tag = "found in search" if s["observed"] else "unverified"
+                lines.append(f"- {s['stance']} · [{s['title']}](<{s['url']}>) ({tag}) — {s['note']}")
+        if f.agreement in LABEL:
+            lines += ["", f"*{LABEL[f.agreement]}*"]
+        lines.append("")
+    skipped = uncovered_units(run)
+    if skipped:
+        lines += ["## Sentences without a checked claim", ""]
+        for unit, kind, reason in skipped:
+            lines.append(f"- {unit.unit_id} ({kind}) — {re.sub(r'\\s+', ' ', unit.text)[:200]} — {reason}")
+    return "\n".join(lines) + "\n"

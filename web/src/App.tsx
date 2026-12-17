@@ -5,7 +5,7 @@ import { CommentCard } from "./CommentCard.tsx";
 import { Editor } from "./Editor.tsx";
 import { loadDoc, loadJob, saveDoc, saveJob } from "./storage.ts";
 import { Summary } from "./Summary.tsx";
-import type { ActiveJob, ChatMessage, CheckResult, Doc, DocComment, Health, Job } from "./types.ts";
+import type { ActiveJob, ChatMessage, CheckResult, Doc, DocComment, Estimate, Health, Job, Mode } from "./types.ts";
 import { verdictTone, type Tone } from "./verdicts.ts";
 
 const GAP = 10;
@@ -18,6 +18,7 @@ export default function App() {
   const [doc, setDoc] = useState<Doc>(loadDoc);
   const [job, setJob] = useState<ActiveJob | null>(loadJob);
   const [progress, setProgress] = useState<Job["progress"] | null>(null);
+  const [estimate, setEstimate] = useState<Estimate | null>(null);
   const [partial, setPartial] = useState<CheckResult | null>(null);
   const [server, setServer] = useState<Health | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -25,7 +26,10 @@ export default function App() {
   const [hidden, setHidden] = useState<Set<Tone>>(new Set());
   const [showResolved, setShowResolved] = useState(false);
   const [sending, setSending] = useState<Set<string>>(new Set());
-  const [callLimit, setCallLimit] = useState(400);
+  const [mode, setMode] = useState<Mode>(() => (localStorage.getItem("research-studio:mode") as Mode) || "quick");
+  const [limits, setLimits] = useState<Record<Mode, number>>({ quick: 12, thorough: 400 });
+  const callLimit = limits[mode];
+  const setCallLimit = (value: number) => setLimits((l) => ({ ...l, [mode]: value }));
   const [settings, setSettings] = useState(false);
   const [tops, setTops] = useState<Record<string, number>>({});
   const [flash, setFlash] = useState<{ start: number; end: number } | null>(null);
@@ -37,8 +41,9 @@ export default function App() {
 
   useEffect(() => { saveDoc(doc); }, [doc]);
   useEffect(() => { saveJob(job); }, [job]);
+  useEffect(() => { localStorage.setItem("research-studio:mode", mode); }, [mode]);
   useEffect(() => {
-    api.health().then((h) => { setServer(h); setCallLimit((c) => Math.min(c, h.max_calls)); })
+    api.health().then((h) => { setServer(h); setLimits((l) => ({ quick: Math.min(h.quick_default_calls ?? l.quick, h.max_calls), thorough: Math.min(l.thorough, h.max_calls) })); })
       .catch((e: Error) => setError(e.message));
   }, []);
 
@@ -90,6 +95,10 @@ export default function App() {
       ...current,
       comments: merged.comments,
       skipped: merged.skipped,
+      unplaced: [
+        ...(active.kind === "full" ? [] : (current.unplaced ?? []).filter((u) => !active.sent.includes(u.quote))),
+        ...(data.unplaced ?? []).map((u) => ({ ...u, id: `${active.id.slice(0, 6)}-${u.id}` })),
+      ],
       lastCheck: active.kind === "full"
         ? { complete: data.complete, calls_used: data.calls_used, call_limit: data.call_limit,
             jobId: active.id, at: new Date().toISOString() }
@@ -115,6 +124,10 @@ export default function App() {
         const state = await api.getJob(job.id);
         if (stopped) return;
         setProgress(state.progress);
+        // The bar never moves backwards, even if an estimate is revised.
+        setEstimate((prev) => state.estimate
+          ? { ...state.estimate, percent: Math.max(prev?.percent ?? 0, state.estimate.percent) }
+          : prev);
         setPartial(state.partial);
         if (state.status !== "running") finish(job, state);
       } catch (e) {
@@ -134,8 +147,9 @@ export default function App() {
     setError(null);
     if (!sent.trim()) return;
     try {
-      const started = await api.startCheck(sent, callLimit);
+      const started = await api.startCheck(sent, callLimit, mode);
       setProgress(started.progress);
+      setEstimate(null);
       setJob({ id: started.id, kind, base, sent, target });
     } catch (e) {
       setError((e as Error).message);
@@ -301,18 +315,31 @@ export default function App() {
             <button className="btn icon-btn" aria-label="Settings" onClick={() => setSettings(!settings)}>⚙</button>
             {settings ? (
               <div className="popover">
+                <fieldset className="modes">
+                  <legend>Check mode</legend>
+                  <label className="check">
+                    <input type="radio" name="mode" checked={mode === "quick"} onChange={() => setMode("quick")} />
+                    <span><strong>Quick</strong> · {server?.strong_model ?? "strong model"} checks the whole script in one pass, then a blind second check re-examines every claim it marked false or misleading. A few minutes.</span>
+                  </label>
+                  <label className="check">
+                    <input type="radio" name="mode" checked={mode === "thorough"} onChange={() => setMode("thorough")} />
+                    <span><strong>Thorough</strong> · the original claim-by-claim pipeline with quote-level evidence checks. Much slower.</span>
+                  </label>
+                </fieldset>
                 <label>
                   Max AI calls per check
-                  <input type="number" min={1} max={server?.max_calls ?? 400} value={callLimit}
-                    onChange={(e) => setCallLimit(Math.max(1, Math.min(server?.max_calls ?? 400, Number(e.target.value) || 1)))} />
+                  <input type="number" min={1} max={mode === "quick" ? 60 : server?.max_calls ?? 400} value={callLimit}
+                    onChange={(e) => setCallLimit(Math.max(1, Math.min(mode === "quick" ? 60 : server?.max_calls ?? 400, Number(e.target.value) || 1)))} />
                 </label>
-                <p>A safety ceiling on cost. A 1,500-word script needs roughly 250–300 calls; a check that hits the limit leaves some claims unfinished.</p>
+                <p>{mode === "quick"
+                  ? "A safety ceiling on cost. Quick mode normally uses 2 calls (one check, one second check); very long scripts use a few more."
+                  : "A safety ceiling on cost. A 1,500-word script needs roughly 250–300 calls; a check that hits the limit leaves some claims unfinished."}</p>
               </div>
             ) : null}
           </div>
           <button className="btn primary" disabled={locked || !doc.text.trim() || (server !== null && !server.api_key)}
             onClick={checkAll}>
-            {doc.comments.length ? "Check again" : "Check facts"}
+            {doc.comments.length ? "Check again" : "Check facts"}{mode === "thorough" ? " (thorough)" : ""}
           </button>
         </div>
       </header>
@@ -321,14 +348,21 @@ export default function App() {
       {server && !server.api_key ? <div className="banner warn">No OpenAI API key found. Add <code>OPENAI_API_KEY</code> to <code>.env</code> and restart the server.</div> : null}
       {job ? (
         <div className="banner progress">
-          <span className="spinner" />
+          <div className="progressbar" role="progressbar" aria-valuemin={0} aria-valuemax={100}
+            aria-valuenow={estimate?.percent ?? 0} aria-label="Check progress">
+            <div className="progressbar-fill" style={{ width: `${estimate?.percent ?? 1}%` }} />
+          </div>
+          <span className="percent">{estimate ? `${estimate.percent}%` : "…"}</span>
+          <span className="timeleft">{timeLeft(estimate)}</span>
           <span>
             {job.kind === "full" ? "Fact-checking your script" : "Re-checking a paragraph"} · {stage}
-            {liveCounts && liveCounts.total ? ` · ${liveCounts.done} of ${liveCounts.total} claims checked` : ""}
+            {partial?.mode === "quick"
+              ? (partial.comments.length ? ` · ${partial.comments.length} claims found · double-checking flagged ones` : "")
+              : liveCounts && liveCounts.total ? ` · ${liveCounts.done} of ${liveCounts.total} claims checked` : ""}
             {progress ? ` · ${progress.used} AI calls (limit ${progress.limit})` : ""}
           </span>
           <span className="spacer" />
-          <span className="hint">Verdicts appear as they're ready and may change until the check finishes. Editing is paused.</span>
+          <span className="hint" title="Time left is estimated from the script's length and how long similar checks took.">Editing is paused until the check finishes.</span>
           <button className="btn small" onClick={() => api.cancelJob(job.id).catch(() => undefined)}>Cancel</button>
         </div>
       ) : null}
@@ -368,7 +402,7 @@ export default function App() {
                 <strong>How it works</strong>
                 <ol>
                   <li>Paste or type your script, or open a .docx.</li>
-                  <li>Press <em>Check facts</em>. AI agents find each claim, research it and have an independent reviewer double-check.</li>
+                  <li>Press <em>Check facts</em>. A strong AI model researches every claim on the web; doubtful verdicts get a blind second check. (⚙ switches to the slower thorough mode.)</li>
                   <li>Comments appear here next to each claim. Click one to see sources and chat about it.</li>
                 </ol>
               </div>
@@ -395,4 +429,13 @@ export default function App() {
       </main>
     </div>
   );
+}
+
+function timeLeft(estimate: Estimate | null): string {
+  if (!estimate || estimate.seconds_left === null) return "estimating time…";
+  const left = estimate.seconds_left;
+  if (left <= 10) return "almost done";
+  if (left < 60) return "under a minute left";
+  const minutes = Math.round(left / 60);
+  return `about ${minutes} min left`;
 }

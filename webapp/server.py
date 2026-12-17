@@ -32,7 +32,8 @@ from reporting import render_script
 from scripts import MAX_AGENT_CALLS, MAX_CHARACTERS, MAX_UNITS, index_units, receipt, run_script
 from validation import WorkflowError
 from webapp.chat import run_chat
-from webapp.serialize import script_json
+from webapp.serialize import quick_json, script_json
+import quick
 
 DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
 MAX_BODY = 30_000_000
@@ -41,6 +42,7 @@ MAX_JOBS = 50
 STAGES = {"Claim Extractor": "Finding claims", "Extraction Reviewer": "Double-checking claim wording",
           "Fact Checker": "Researching claims", "Fact Checker selection": "Weighing evidence",
           "Critic": "Independent review", "Critic selection": "Independent review"}
+MODES = ("quick", "thorough")
 
 
 @dataclass
@@ -48,6 +50,7 @@ class Job:
     id: str
     text: str
     call_limit: int
+    mode: str = "quick"
     status: str = "running"
     used: int = 0
     stage: str = "Starting"
@@ -65,12 +68,38 @@ class Job:
         if self.live is None:
             return
         try:
-            self.partial = script_json(self.live, self.text, live=True)
+            serialize = quick_json if self.mode == "quick" else script_json
+            self.partial = serialize(self.live, self.text, live=True)
         except Exception:  # A display snapshot must never break the check itself.
             pass
 
+    def estimate(self):
+        """Percent done and seconds left; None when no estimate is possible."""
+        try:
+            if self.status != "running":
+                return {"percent": 100, "seconds_left": 0} if self.status == "done" else None
+            if self.mode == "quick":
+                if self.live is None:
+                    return {"percent": 1, "seconds_left": None}
+                percent, left = quick.time_estimate(self.live)
+                return {"percent": percent, "seconds_left": left}
+            # Thorough: claims finished so far, projected at the observed rate.
+            partial = self.partial or {}
+            comments = partial.get("comments") or []
+            elapsed = time.time() - self.created
+            if not comments:
+                return {"percent": 2, "seconds_left": None}
+            done = sum(1 for c in comments if c["status"] != "pending")
+            if not done:
+                return {"percent": 5, "seconds_left": None}
+            percent = max(5, min(99, round(5 + 95 * done / len(comments))))
+            left = round(elapsed / done * (len(comments) - done))
+            return {"percent": percent, "seconds_left": left}
+        except Exception:  # An estimate must never break status polling.
+            return None
+
     def view(self):
-        return {"id": self.id, "status": self.status, "error": self.error, "result": self.result,
+        return {"estimate": self.estimate(),"id": self.id, "mode": self.mode, "status": self.status, "error": self.error, "result": self.result,
                 "partial": self.partial if self.status == "running" else None,
                 "progress": {"used": self.used, "limit": self.call_limit, "stage": self.stage}}
 
@@ -112,9 +141,11 @@ class App:
     def health(self):
         return {"demo": self.demo, "api_key": self.demo or bool(os.getenv("OPENAI_API_KEY")),
                 "model": os.getenv("OPENAI_MODEL") or "default",
-                "max_calls": MAX_AGENT_CALLS, "max_characters": MAX_CHARACTERS}
+                "max_calls": MAX_AGENT_CALLS, "max_characters": MAX_CHARACTERS,
+                "strong_model": quick.STRONG_MODEL, "modes": list(MODES),
+                "quick_default_calls": quick.DEFAULT_CALL_LIMIT}
 
-    def start(self, text, call_limit):
+    def start(self, text, call_limit, mode="quick"):
         with self.lock:
             running = sum(job.status == "running" for job in self.jobs.values())
             if running >= MAX_RUNNING:
@@ -122,7 +153,7 @@ class App:
             for old in sorted(self.jobs.values(), key=lambda j: j.created)[:max(0, len(self.jobs) - MAX_JOBS + 1)]:
                 if old.status != "running":
                     del self.jobs[old.id]
-            job = Job(uuid.uuid4().hex, text, call_limit)
+            job = Job(uuid.uuid4().hex, text, call_limit, mode)
             self.jobs[job.id] = job
             job.future = self.submit(self.execute(job))
         return job
@@ -136,10 +167,15 @@ class App:
             job.live = script
             job.snapshot()
         try:
-            script = await run_script(job.text, self.runner, call_limit=job.call_limit,
-                                      progress=progress, on_script=started)
+            if job.mode == "quick":
+                script = await quick.run_quick(job.text, self.runner, call_limit=job.call_limit,
+                                               progress=progress, on_update=started)
+                job.result = quick_json(script, job.text)
+            else:
+                script = await run_script(job.text, self.runner, call_limit=job.call_limit,
+                                          progress=progress, on_script=started)
+                job.result = script_json(script, job.text)
             job.script = script
-            job.result = script_json(script, job.text)
             job.used = script.calls_used
             job.status = "done"
         except asyncio.CancelledError:
@@ -264,7 +300,8 @@ def handler_for(app):
                 if job.script is None:
                     return self.send_json(HTTPStatus.CONFLICT, {"error": "No finished report."})
                 try:
-                    report = render_script(job.script, receipt(job.text)).encode()
+                    render = quick.render_quick if job.mode == "quick" else render_script
+                    report = render(job.script, receipt(job.text)).encode()
                 except WorkflowError as exc:
                     return self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
                 self.send_response(HTTPStatus.OK)
@@ -310,7 +347,15 @@ def handler_for(app):
                 data = self.body()
                 if path == "/api/checks":
                     text = check_text(data.get("text"))
-                    job = app.start(text, parse_limit(data.get("call_limit")))
+                    mode = data.get("mode", "quick")
+                    if mode not in MODES:
+                        raise WorkflowError("Unknown check mode.")
+                    limit = data.get("call_limit")
+                    if mode == "quick":
+                        limit = quick.DEFAULT_CALL_LIMIT if limit is None else limit
+                        if isinstance(limit, int) and limit > quick.MAX_CALL_LIMIT:
+                            raise WorkflowError(f"Quick mode allows at most {quick.MAX_CALL_LIMIT} calls.")
+                    job = app.start(text, parse_limit(limit), mode)
                     return self.send_json(HTTPStatus.ACCEPTED, job.view())
                 match = re.fullmatch(r"/api/checks/([0-9a-f]{32})/cancel", path)
                 if match:

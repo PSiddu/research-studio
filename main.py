@@ -74,6 +74,8 @@ def read_input(args, stdin):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Research a question or verify a full script.")
     parser.add_argument("--call-limit", type=int, help=f"Script call ceiling (1 to {MAX_AGENT_CALLS})")
+    parser.add_argument("--quick", action="store_true",
+                        help="Script quick mode: strong-model pass plus blind second checks")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--file", type=Path, help="Word (.docx), UTF-8 text or Markdown script")
     mode.add_argument("--stdin", action="store_true", help="Read a multiline script until EOF")
@@ -93,6 +95,10 @@ def main(argv=None):
         print(exc)
         return 1
 
+    if args.quick and not script_mode:
+        print("--quick checks scripts; pass --file or --stdin.")
+        return 1
+
     received = receipt(text)
     print(received, flush=True)
     print("\nResearching...\n")
@@ -105,11 +111,15 @@ def main(argv=None):
                 print(f"\r  agent call {used}/{limit} · {stage[:40]:<40}", end="", file=sys.stderr, flush=True)
             if sys.stderr.isatty():
                 options["progress"] = progress
-            script = asyncio.run(run_script(text, **options))
+            if args.quick:
+                import quick
+                script = asyncio.run(quick.run_quick(text, **options))
+            else:
+                script = asyncio.run(run_script(text, **options))
             if sys.stderr.isatty():
                 print(file=sys.stderr)
             complete = script.complete
-            report = render_script(script, received)
+            report = (quick.render_quick if args.quick else render_script)(script, received)
         else:
             report = render(asyncio.run(run_research(text, audit=audit)))
         path = Path("research_report.md" if complete else "research_report.incomplete.md")

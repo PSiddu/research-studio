@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatSource, Health, Job, DocComment } from "./types.ts";
+import type { ChatMessage, ChatSource, Health, Job, DocComment, Mode } from "./types.ts";
 
 async function request<T>(path: string, body?: unknown): Promise<T> {
   let response: Response;
@@ -17,8 +17,8 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
 }
 
 export const health = () => request<Health>("/api/health");
-export const startCheck = (text: string, callLimit: number) =>
-  request<Job>("/api/checks", { text, call_limit: callLimit });
+export const startCheck = (text: string, callLimit: number, mode: Mode) =>
+  request<Job>("/api/checks", { text, call_limit: callLimit, mode });
 export const getJob = (id: string) => request<Job>(`/api/checks/${id}`);
 export const cancelJob = (id: string) => request<Job>(`/api/checks/${id}/cancel`, {});
 export const reportUrl = (id: string) => `/api/checks/${id}/report.md`;
@@ -49,7 +49,7 @@ export function chat(comment: DocComment, thread: ChatMessage[]) {
   const context = {
     wording: comment.wording,
     assertion: comment.assertion,
-    verdict: comment.verdict,
+    verdict: comment.agreement === "disputed" ? `Disputed (first check: ${comment.verdict})` : comment.verdict,
     status: comment.status,
     explanation: comment.explanation,
     correction: comment.correction,
