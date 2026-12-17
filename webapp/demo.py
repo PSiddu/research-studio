@@ -57,6 +57,28 @@ class DemoRunner:
         if agent is fidelity_reviewer:
             return outcome(dict(decisions=[dict(unit_id=u["unit_id"], mismatches=[])
                                            for u in data["units"]]))
+        import agentic
+        if agent is agentic.extractor:
+            from scripts import sentence_spans
+            claims = [dict(quote=line[a:b], claim=line[a:b])
+                      for line in data["script"].splitlines()
+                      for a, b in sentence_spans(line) if factual(line[a:b])]
+            return outcome(dict(claims=claims))
+        if agent is agentic.fact_checker or agent is agentic.critic:
+            rows = []
+            for item in data["claims"]:
+                salt = item["quote"].encode()[::-1] if agent is agentic.critic else item["quote"].encode()
+                label = VERDICTS[zlib.crc32(salt) % len(VERDICTS)]
+                row = dict(id=item["id"], verdict=label,
+                           explanation=f"DEMO RESULT, not a real check. Simulated verdict: {label}.",
+                           sources=[dict(title="Demo source (not real)", url=DEMO_URL,
+                                         stance="context", note="Simulated note")])
+                if agent is agentic.fact_checker:
+                    row["correction"] = ("DEMO: a suggested rewording would appear here."
+                                         if label in ("Contradicted", "Misleading") else None)
+                rows.append(row)
+            key = "results" if agent is agentic.fact_checker else "opinions"
+            return outcome({key: rows}, searched=True)
         if agent.name == "Quick Checker":
             from scripts import sentence_spans
             claims = []

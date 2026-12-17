@@ -74,12 +74,16 @@ def read_input(args, stdin):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Research a question or verify a full script.")
     parser.add_argument("--call-limit", type=int, help=f"Script call ceiling (1 to {MAX_AGENT_CALLS})")
-    parser.add_argument("--quick", action="store_true",
-                        help="Script quick mode: strong-model pass plus blind second checks")
+    parser.add_argument("--mode", choices=("agentic", "quick", "legacy"), default="agentic",
+                        help="Script mode: agentic (three strong-model agents, default), quick "
+                             "(one check call plus a second check) or legacy (original pipeline)")
+    parser.add_argument("--quick", action="store_true", help="Same as --mode quick")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--file", type=Path, help="Word (.docx), UTF-8 text or Markdown script")
     mode.add_argument("--stdin", action="store_true", help="Read a multiline script until EOF")
     args = parser.parse_args(argv)
+    if args.quick:
+        args.mode = "quick"
     if args.call_limit is not None and not 1 <= args.call_limit <= MAX_AGENT_CALLS:
         parser.error(f"--call-limit must be between 1 and {MAX_AGENT_CALLS}")
     print("\n=== Research Studio ===\n")
@@ -95,8 +99,8 @@ def main(argv=None):
         print(exc)
         return 1
 
-    if args.quick and not script_mode:
-        print("--quick checks scripts; pass --file or --stdin.")
+    if (args.quick or args.mode != "agentic") and not script_mode:
+        print("--mode and --quick apply to scripts; pass --file or --stdin.")
         return 1
 
     received = receipt(text)
@@ -111,15 +115,21 @@ def main(argv=None):
                 print(f"\r  agent call {used}/{limit} · {stage[:40]:<40}", end="", file=sys.stderr, flush=True)
             if sys.stderr.isatty():
                 options["progress"] = progress
-            if args.quick:
+            if args.mode == "quick":
                 import quick
                 script = asyncio.run(quick.run_quick(text, **options))
+                render_mode = quick.render_quick
+            elif args.mode == "agentic":
+                import agentic
+                script = asyncio.run(agentic.run_agentic(text, **options))
+                render_mode = agentic.render_agentic
             else:
                 script = asyncio.run(run_script(text, **options))
+                render_mode = render_script
             if sys.stderr.isatty():
                 print(file=sys.stderr)
             complete = script.complete
-            report = (quick.render_quick if args.quick else render_script)(script, received)
+            report = render_mode(script, received)
         else:
             report = render(asyncio.run(run_research(text, audit=audit)))
         path = Path("research_report.md" if complete else "research_report.incomplete.md")

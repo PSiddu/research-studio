@@ -62,7 +62,7 @@ export interface CheckResult {
   unplaced?: Unplaced[];
 }
 
-export type Mode = "quick" | "thorough";
+export type Mode = "agentic" | "quick";
 
 export interface Unplaced {
   id: string;
@@ -145,4 +145,6 @@ export interface Health {
   max_characters: number;
   strong_model?: string;
   quick_default_calls?: number;
+  agentic_default_calls?: number;
+  mode_limits?: Record<string, number>;
 }

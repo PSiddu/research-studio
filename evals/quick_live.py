@@ -27,7 +27,7 @@ from evals.cost import estimate, reservation_microdollars
 
 MODEL = "gpt-6.2-sol"
 EFFORT = "medium"
-OUTPUT_LIMITS = {20000, 12000}
+OUTPUT_LIMITS = {20000, 12000, 10000}  # quick check, second check and all three agents
 MAX_REQUEST_BYTES = 60_000
 MARGIN = 50_000  # microdollars: one extra search fee plus context beyond the bound.
 
@@ -49,10 +49,17 @@ def approve(request):
     if (body.get("model") != MODEL or body.get("reasoning", {}).get("effort") != EFFORT
             or body.get("max_output_tokens") not in OUTPUT_LIMITS
             or body.get("store") is not False or body.get("service_tier") != "default"
-            or body.get("max_tool_calls") != 1 or body.get("stream")
-            or len(tools) != 1 or tools[0].get("type") != "web_search"):
+            or body.get("stream")):
         raise ValueError("Request outside the authorized quick run")
-    return reservation_microdollars(MODEL, len(request.content), body["max_output_tokens"], 1) + MARGIN
+    if tools:  # A research call: exactly one web search tool, one tool call.
+        if body.get("max_tool_calls") != 1 or len(tools) != 1 or tools[0].get("type") != "web_search":
+            raise ValueError("Request outside the authorized quick run")
+        searches = 1
+    else:      # The Claim Extractor: no tools at all.
+        if "max_tool_calls" in body or body.get("include"):
+            raise ValueError("Request outside the authorized quick run")
+        searches = 0
+    return reservation_microdollars(MODEL, len(request.content), body["max_output_tokens"], searches) + MARGIN
 
 
 class Guard:
@@ -92,7 +99,8 @@ class Guard:
                 (self.directory / f"request-{index}.actual").write_text(str(micro))
                 self.settled.append({"request": index, "usd": round(cost, 6), "searches": searches,
                                      "input": usage["input_tokens"], "output": usage["output_tokens"]})
-            # Error responses keep their full reservation (conservative).
+            else:  # Error responses keep their full reservation (conservative).
+                self.settled.append({"request": index, "status": response.status_code})
         finally:
             async with self.changed:
                 self.inflight -= 1
@@ -100,7 +108,7 @@ class Guard:
 
 
 async def guarded_quick(directory, limit, text, *, transport=None, concurrency=4, call_limit=12,
-                        progress=None):
+                        progress=None, mode="quick"):
     from agents import OpenAIProvider, RunConfig, Runner
     from openai import AsyncOpenAI
     import quick
@@ -115,13 +123,20 @@ async def guarded_quick(directory, limit, text, *, transport=None, concurrency=4
                            tracing_disabled=True)
 
         async def run_agent(agent, raw, max_turns):
-            bounded = agent.clone(model_settings=replace(
-                agent.model_settings, store=False,
-                extra_body={"service_tier": "default", "max_tool_calls": 1}))
+            extra = {"service_tier": "default"}
+            if agent.tools:
+                extra["max_tool_calls"] = 1
+            bounded = agent.clone(model_settings=replace(agent.model_settings, store=False,
+                                                         extra_body=extra))
             return await Runner.run(bounded, raw, max_turns=max_turns, run_config=config)
 
-        run = await quick.run_quick(text, run_agent, concurrency=concurrency, call_limit=call_limit,
-                                    progress=progress)
+        if mode == "agentic":
+            import agentic
+            run = await agentic.run_agentic(text, run_agent, concurrency=concurrency,
+                                            call_limit=call_limit, progress=progress)
+        else:
+            run = await quick.run_quick(text, run_agent, concurrency=concurrency,
+                                        call_limit=call_limit, progress=progress)
     return run, guard
 
 
@@ -131,6 +146,9 @@ def main(argv=None):
     parser.add_argument("--file", type=Path, required=True)
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--tag", required=True)
+    parser.add_argument("--mode", choices=("quick", "agentic"), default="quick")
+    parser.add_argument("--call-limit", type=int, default=12)
+    parser.add_argument("--concurrency", type=int, default=4)
     args = parser.parse_args(argv)
     load_dotenv()
     import quick
@@ -138,7 +156,8 @@ def main(argv=None):
 
     directory = ROOT / args.ledger
     grant = json.loads((directory / "baseline-grant.json").read_text())
-    if grant.get("quick_live", {}).get("single_use_tag") != args.tag:
+    authorized = grant.get("quick_live", {})
+    if authorized.get("single_use_tag") != args.tag or authorized.get("mode", "quick") != args.mode:
         raise SystemExit("Tag is not authorized for this ledger")
     if quick.STRONG_MODEL != MODEL or quick.STRONG_EFFORT != EFFORT:
         raise SystemExit("Strong model settings differ from the authorization")
@@ -157,8 +176,9 @@ def main(argv=None):
                   f"charged ${charged(directory) / 1e6:.4f}", flush=True)
         error, run, guard = None, None, None
         try:
-            run, guard = asyncio.run(guarded_quick(directory, grant["total_microdollars"], text,
-                                                   progress=progress))
+            run, guard = asyncio.run(guarded_quick(
+                directory, grant["total_microdollars"], text, progress=progress, mode=args.mode,
+                call_limit=args.call_limit, concurrency=args.concurrency))
         except Exception as exc:  # Type only; messages can echo request text.
             error = type(exc).__name__
         seconds = round(time.monotonic() - started, 1)
@@ -168,7 +188,8 @@ def main(argv=None):
             record.update(complete=run.complete, calls_used=run.calls_used, parts=len(run.parts),
                           failed_parts=run.failed_parts, settled=guard.settled,
                           findings=[asdict(f) for f in run.findings])
-            (out / "report.md").write_text(quick.render_quick(run, receipt(text)))
+            label = "three-agent check" if args.mode == "agentic" else "quick mode"
+            (out / "report.md").write_text(quick.render_quick(run, receipt(text), mode=label))
         (out / "run.json").write_text(json.dumps(record, indent=1, ensure_ascii=False))
     print(json.dumps({k: v for k, v in record.items() if k not in ("findings", "settled")}, indent=1))
 

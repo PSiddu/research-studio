@@ -33,6 +33,7 @@ from scripts import MAX_AGENT_CALLS, MAX_CHARACTERS, MAX_UNITS, index_units, rec
 from validation import WorkflowError
 from webapp.chat import run_chat
 from webapp.serialize import quick_json, script_json
+import agentic
 import quick
 
 DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
@@ -42,7 +43,10 @@ MAX_JOBS = 50
 STAGES = {"Claim Extractor": "Finding claims", "Extraction Reviewer": "Double-checking claim wording",
           "Fact Checker": "Researching claims", "Fact Checker selection": "Weighing evidence",
           "Critic": "Independent review", "Critic selection": "Independent review"}
-MODES = ("quick", "thorough")
+# agentic: the three roles on the strong model (default). quick: one check call plus a
+# batched second check. legacy: the original sentence-level pipeline (API only).
+MODES = ("agentic", "quick", "legacy")
+RUNNERS = {"agentic": agentic, "quick": quick}
 
 
 @dataclass
@@ -68,7 +72,7 @@ class Job:
         if self.live is None:
             return
         try:
-            serialize = quick_json if self.mode == "quick" else script_json
+            serialize = script_json if self.mode == "legacy" else quick_json
             self.partial = serialize(self.live, self.text, live=True)
         except Exception:  # A display snapshot must never break the check itself.
             pass
@@ -78,10 +82,10 @@ class Job:
         try:
             if self.status != "running":
                 return {"percent": 100, "seconds_left": 0} if self.status == "done" else None
-            if self.mode == "quick":
+            if self.mode in RUNNERS:
                 if self.live is None:
                     return {"percent": 1, "seconds_left": None}
-                percent, left = quick.time_estimate(self.live)
+                percent, left = RUNNERS[self.mode].time_estimate(self.live)
                 return {"percent": percent, "seconds_left": left}
             # Thorough: claims finished so far, projected at the observed rate.
             partial = self.partial or {}
@@ -143,9 +147,12 @@ class App:
                 "model": os.getenv("OPENAI_MODEL") or "default",
                 "max_calls": MAX_AGENT_CALLS, "max_characters": MAX_CHARACTERS,
                 "strong_model": quick.STRONG_MODEL, "modes": list(MODES),
-                "quick_default_calls": quick.DEFAULT_CALL_LIMIT}
+                "quick_default_calls": quick.DEFAULT_CALL_LIMIT,
+                "agentic_default_calls": agentic.DEFAULT_CALL_LIMIT,
+                "mode_limits": {"agentic": agentic.MAX_CALL_LIMIT, "quick": quick.MAX_CALL_LIMIT,
+                                "legacy": MAX_AGENT_CALLS}}
 
-    def start(self, text, call_limit, mode="quick"):
+    def start(self, text, call_limit, mode="agentic"):
         with self.lock:
             running = sum(job.status == "running" for job in self.jobs.values())
             if running >= MAX_RUNNING:
@@ -170,6 +177,10 @@ class App:
             if job.mode == "quick":
                 script = await quick.run_quick(job.text, self.runner, call_limit=job.call_limit,
                                                progress=progress, on_update=started)
+                job.result = quick_json(script, job.text)
+            elif job.mode == "agentic":
+                script = await agentic.run_agentic(job.text, self.runner, call_limit=job.call_limit,
+                                                   progress=progress, on_update=started)
                 job.result = quick_json(script, job.text)
             else:
                 script = await run_script(job.text, self.runner, call_limit=job.call_limit,
@@ -300,7 +311,8 @@ def handler_for(app):
                 if job.script is None:
                     return self.send_json(HTTPStatus.CONFLICT, {"error": "No finished report."})
                 try:
-                    render = quick.render_quick if job.mode == "quick" else render_script
+                    render = {"quick": quick.render_quick, "agentic": agentic.render_agentic}.get(
+                        job.mode, render_script)
                     report = render(job.script, receipt(job.text)).encode()
                 except WorkflowError as exc:
                     return self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
@@ -347,14 +359,15 @@ def handler_for(app):
                 data = self.body()
                 if path == "/api/checks":
                     text = check_text(data.get("text"))
-                    mode = data.get("mode", "quick")
+                    mode = data.get("mode", "agentic")
                     if mode not in MODES:
                         raise WorkflowError("Unknown check mode.")
                     limit = data.get("call_limit")
-                    if mode == "quick":
-                        limit = quick.DEFAULT_CALL_LIMIT if limit is None else limit
-                        if isinstance(limit, int) and limit > quick.MAX_CALL_LIMIT:
-                            raise WorkflowError(f"Quick mode allows at most {quick.MAX_CALL_LIMIT} calls.")
+                    if mode in RUNNERS:
+                        runner = RUNNERS[mode]
+                        limit = runner.DEFAULT_CALL_LIMIT if limit is None else limit
+                        if isinstance(limit, int) and limit > runner.MAX_CALL_LIMIT:
+                            raise WorkflowError(f"This mode allows at most {runner.MAX_CALL_LIMIT} calls.")
                     job = app.start(text, parse_limit(limit), mode)
                     return self.send_json(HTTPStatus.ACCEPTED, job.view())
                 match = re.fullmatch(r"/api/checks/([0-9a-f]{32})/cancel", path)

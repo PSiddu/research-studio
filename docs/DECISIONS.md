@@ -45,3 +45,10 @@ The active skill on disk still describes an unconditional three-role loop for si
   - Re-checking Insufficient verdicts or Supported verdicts without an observed source: this was most of the cost, and those verdicts do not prompt script changes. Sources the model's own search did not return are labeled unverified instead.
   - Parallel parts for normal scripts: they are kept only above 30,000 characters.
 
+## Agentic mode replaces the original pipeline as the default (2026-12-17)
+
+- The user wants the app agentic, with the three roles. The original pipeline's slowness and errors came from a weak model (gpt-4.1-mini), about 230 sequential calls and sentence-sized context, not from the roles themselves.
+- Decision: keep the roles, run them on the strong model with whole-script extraction and batched, parallel research. The Critic is blind and reviews every claim, concurrently with the Fact Checkers.
+- Kept: legacy pipeline (benchmark coverage, quote-level evidence contracts).
+- Lesson: changing a CLI default can turn an offline test into a paid live call. Offline tests now block the network and tracing in `tests/__init__.py`.
+

@@ -15,7 +15,12 @@ paragraph breaks) plus one batched blind second check of every claim judged
 Contradicted or Misleading, after a single strong-model call
 outscored the pipeline on the user's script. Python still owns anchoring, source
 observation labels, call budgets and reporting. The three-role pipeline stays
-available as thorough mode and remains the benchmarked path. A paragraph re-check
+available as thorough mode and remains the benchmarked path. Update (user,
+2026-12-17): agentic mode (`agentic.py`) is now the default. It runs the three
+roles on the strong model: a Claim Extractor, parallel Fact Checkers and a
+blind Critic that reviews every claim at the same time as the checkers. The
+original pipeline remains as `legacy` mode (CLI `--mode legacy`, API only in
+the editor) and is still what the offline benchmark measures. A paragraph re-check
 in the editor uses the mode the user selected.
 
 ## Engineering workflow

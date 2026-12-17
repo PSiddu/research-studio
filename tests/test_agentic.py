@@ -1,0 +1,231 @@
+import asyncio
+import json
+import unittest
+
+import agentic
+import quick
+from tests.test_workflow import URL, result, search
+from validation import WorkflowError
+
+OTHER = "https://example.org/other"
+SCRIPT = ("The canal opened in 1829. It is 22 miles long.\n\n"
+          "I love boats.\n\n"
+          "The river is 2,000 miles long. Florida has “many” lakes.\n")
+QUOTES = ["The canal opened in 1829.", "It is 22 miles long.",
+          "The river is 2,000 miles long.", 'Florida has "many" lakes.']
+
+
+def source(url=URL, stance="supports"):
+    return dict(title="T", url=url, stance=stance, note="n")
+
+
+class Agents:
+    """Fake runner for the three roles. Verdicts are looked up by quote."""
+    def __init__(self, quotes=QUOTES, checks=None, critic=None, drop_check=(), drop_review=(),
+                 fail=(), delay=0.01):
+        self.quotes, self.checks, self.critic = quotes, checks or {}, critic or {}
+        self.drop_check, self.drop_review, self.fail = set(drop_check), set(drop_review), set(fail)
+        self.delay = delay
+        self.calls, self.active, self.peak, self.timeline = [], 0, 0, []
+
+    async def __call__(self, agent, payload, max_turns):
+        data = json.loads(payload)
+        self.calls.append((agent.name, data))
+        self.active += 1
+        self.peak = max(self.peak, self.active)
+        self.timeline.append(("start", agent.name))
+        try:
+            await asyncio.sleep(self.delay)
+            if agent.name in self.fail:
+                raise RuntimeError("boom")
+            if agent is agentic.extractor:
+                claims = [dict(quote=q, claim=q) for q in self.quotes if q.split()[0] in data["script"]
+                          or q in data["script"]]
+                return result(dict(claims=claims))
+            rows = []
+            for item in data["claims"]:
+                if agent is agentic.fact_checker:
+                    if item["quote"] in self.drop_check:
+                        continue
+                    verdict, url = self.checks.get(item["quote"], ("Supported", URL))
+                    rows.append(dict(id=item["id"], verdict=verdict, explanation="checked",
+                                     correction=None, sources=[source(url)]))
+                else:
+                    if item["quote"] in self.drop_review:
+                        continue
+                    verdict, url = self.critic.get(item["quote"], ("Supported", URL))
+                    rows.append(dict(id=item["id"], verdict=verdict, explanation="critic",
+                                     sources=[source(url)]))
+            key = "results" if agent is agentic.fact_checker else "opinions"
+            return result({key: rows}, search(urls=(URL, OTHER)))
+        finally:
+            self.active -= 1
+            self.timeline.append(("end", agent.name))
+
+
+def run(runner, text=SCRIPT, **kw):
+    return asyncio.run(agentic.run_agentic(text, runner, **kw))
+
+
+class AgenticTests(unittest.TestCase):
+    def setUp(self):
+        self.saved = agentic.CHECK_BATCH, agentic.CRITIC_BATCH
+
+    def tearDown(self):
+        agentic.CHECK_BATCH, agentic.CRITIC_BATCH = self.saved
+
+    def test_three_roles_anchor_and_confirm(self):
+        runner = Agents()
+        out = run(runner)
+        names = [n for n, _ in runner.calls]
+        self.assertEqual(names[0], "Claim Extractor")
+        self.assertEqual(sorted(names[1:]), ["Critic", "Fact Checker"])
+        extract = runner.calls[0][1]
+        self.assertEqual(set(extract), {"script", "context_before"})
+        self.assertEqual(len(out.findings), 4)
+        start = SCRIPT.index("Florida")
+        florida = next(f for f in out.findings if f.quote.startswith("Florida"))
+        self.assertEqual((florida.start, florida.end), (start, start + len("Florida has “many” lakes.")))
+        self.assertTrue(all(f.agreement == "confirmed" for f in out.findings))
+        self.assertTrue(out.complete)
+        kinds = {u.text: k for u, k, _ in quick.uncovered_units(out)}
+        self.assertEqual(kinds, {"I love boats.": "no-claim"})
+        report = agentic.render_agentic(out, "receipt")
+        self.assertIn("three-agent check", report)
+        self.assertIn("**Critic — Supported**", report)
+
+    def test_critic_is_blind_and_runs_alongside_checkers(self):
+        runner = Agents(delay=0.05)
+        run(runner)
+        for name, data in runner.calls[1:]:
+            for item in data["claims"]:
+                self.assertEqual(set(item), {"id", "claim", "quote", "context"})
+        # Both research roles start before either finishes.
+        research = runner.timeline[2:]
+        self.assertEqual([kind for kind, _ in research[:2]], ["start", "start"])
+
+    def test_disagreements_and_resolution(self):
+        runner = Agents(
+            checks={"The canal opened in 1829.": ("Contradicted", URL),
+                    "It is 22 miles long.": ("Insufficient evidence", URL),
+                    "The river is 2,000 miles long.": ("Supported", URL)},
+            critic={"The canal opened in 1829.": ("Supported", URL),
+                    "It is 22 miles long.": ("Contradicted", URL),
+                    "The river is 2,000 miles long.": ("Misleading", URL)})
+        out = run(runner)
+        by = {f.quote: f for f in out.findings}
+        self.assertEqual(by["The canal opened in 1829."].agreement, "disputed")
+        self.assertEqual(by["It is 22 miles long."].agreement, "resolved")
+        self.assertEqual(by["It is 22 miles long."].final_verdict, "Contradicted")
+        self.assertEqual(by["The river is 2,000 miles long."].agreement, "disputed")
+        self.assertIn("· Disputed", agentic.render_agentic(out, "r"))
+
+    def test_batches_and_concurrency(self):
+        agentic.CHECK_BATCH, agentic.CRITIC_BATCH = 1, 2
+        runner = Agents()
+        out = run(runner, concurrency=3)
+        names = [n for n, _ in runner.calls]
+        self.assertEqual((names.count("Fact Checker"), names.count("Critic")), (4, 2))
+        self.assertEqual(out.calls_used, 7)
+        self.assertLessEqual(runner.peak, 3)
+        self.assertGreater(runner.peak, 1)
+
+    def test_missing_answers_are_retried_then_incomplete(self):
+        runner = Agents(drop_check={"It is 22 miles long."}, drop_review={"The canal opened in 1829."})
+        out = run(runner)
+        by = {f.quote: f for f in out.findings}
+        self.assertIsNone(by["It is 22 miles long."].verdict)
+        self.assertIn("Not checked", by["It is 22 miles long."].explanation)
+        self.assertEqual(by["It is 22 miles long."].agreement, "failed")
+        self.assertEqual(by["The canal opened in 1829."].agreement, "failed")
+        names = [n for n, _ in runner.calls]
+        self.assertEqual((names.count("Fact Checker"), names.count("Critic")), (2, 2))
+        self.assertFalse(out.complete)
+        self.assertIn("Not checked", agentic.render_agentic(out, "r"))
+
+    def test_extractor_failure_and_call_limit(self):
+        out = run(Agents(fail={"Claim Extractor"}))
+        self.assertFalse(out.complete)
+        self.assertEqual(len(out.failed_parts), 1)
+        # Research is prioritized: with room for only the checks, reviews are skipped.
+        agentic.CHECK_BATCH, agentic.CRITIC_BATCH = 2, 2
+        runner = Agents()
+        out = run(runner, call_limit=3)
+        self.assertEqual([n for n, _ in runner.calls].count("Critic"), 0)
+        self.assertTrue(all(f.verdict and f.agreement == "skipped" for f in out.findings))
+        self.assertFalse(out.complete)
+        with self.assertRaises(WorkflowError):
+            run(runner, call_limit=500)
+
+    def test_cancel_stops_research_calls(self):
+        """Cancelling during research leaves no paid calls running."""
+        runner = Agents(delay=0.01)
+        slow = Agents(delay=5)
+
+        async def call(agent, payload, max_turns):
+            return await (runner if agent is agentic.extractor else slow)(agent, payload, max_turns)
+
+        async def go():
+            task = asyncio.create_task(agentic.run_agentic(SCRIPT, call))
+            while len(slow.calls) < 2:
+                await asyncio.sleep(0.01)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            return [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+        self.assertEqual(asyncio.run(go()), [])
+        self.assertEqual(slow.active, 0)
+
+    def test_check_retry_is_never_starved_by_the_critic(self):
+        runner = Agents(drop_check={"It is 22 miles long."})
+        out = run(runner, call_limit=3)  # extraction + check + retry; no room for a review
+        names = [n for n, _ in runner.calls]
+        self.assertEqual((names.count("Fact Checker"), names.count("Critic")), (2, 0))
+        self.assertIn("returned no answer", next(f for f in out.findings if f.quote.startswith("It is")).explanation)
+
+    def test_two_claims_from_one_repeated_sentence_stay_together(self):
+        text = "The canal opened in 1829 and cost $2 million.\n\nRecap: The canal opened in 1829 and cost $2 million.\n"
+        quote = "The canal opened in 1829 and cost $2 million."
+        placer = quick.Placer(text)
+        first = placer.place(quote, "The canal opened in 1829.")
+        second = placer.place(quote, "The canal cost $2 million.")
+        self.assertEqual(first, second)
+        self.assertEqual(first[0], 0)
+        # The identical claim again is a repetition: it moves to the later occurrence.
+        self.assertEqual(placer.place(quote, "The canal cost $2 million.")[0], text.rindex(quote))
+
+    def test_labels_when_the_critic_answers_first_or_the_check_fails(self):
+        from webapp.serialize import quick_json
+        state = quick.QuickRun(SCRIPT, parts=quick.split_parts(SCRIPT, 10**9))
+        state.mode = "agentic"
+        f = quick.Finding("C1", 0, 0, 25, QUOTES[0], QUOTES[0], None, "Checking this claim…", None, [],
+                          True, second={"verdict": "Contradicted", "explanation": "x", "sources": []},
+                          agreement="pending")
+        state.findings = [f]
+        live = quick_json(state, SCRIPT, live=True)["comments"][0]
+        self.assertEqual(live["status"], "pending")
+        self.assertNotIn("still running", live["review"]["assessment"])
+        f.agreement = "failed"
+        state.finished = True
+        final = quick_json(state, SCRIPT)["comments"][0]
+        self.assertEqual(final["status"], "incomplete")
+        self.assertIn("fact check did not finish", final["review"]["assessment"])
+        self.assertIn("fact check did not finish", agentic.render_agentic(state, "r"))
+        # A resolved claim shows the Critic's explanation with its verdict.
+        f.verdict, f.agreement = "Insufficient evidence", "resolved"
+        f.second["sources"] = [{"title": "S", "url": URL, "stance": "contradicts", "note": "n", "observed": True}]
+        resolved = quick_json(state, SCRIPT)["comments"][0]
+        self.assertEqual((resolved["verdict"], resolved["explanation"]), ("Contradicted", "x"))
+
+    def test_time_estimate(self):
+        state = quick.QuickRun("A" * 9000, parts=quick.split_parts("A" * 9000, 10**9), started=0.0)
+        state.stages = {"extracted": None}
+        early, left = agentic.time_estimate(state, now=5)
+        self.assertTrue(1 <= early < 10 and left > 100)
+        self.assertTrue(90 < agentic.time_estimate(state, now=10_000)[0] < 100)
+        state.finished = True
+        self.assertEqual(agentic.time_estimate(state), (100, 0))
+
+
+if __name__ == "__main__":
+    unittest.main()

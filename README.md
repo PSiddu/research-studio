@@ -36,6 +36,16 @@ inspect the returned Run object for full per-stage source lists. The report
 contains only the call metadata and evidence used. Treat model-generated prose,
 titles, passages and links as untrusted. Verify important claims manually.
 
+## Thorough mode (three agents, default)
+
+The editor's default check, and `python main.py --file script.docx` on the command line, runs three AI agents on a strong model (`gpt-6.2-sol` by default; override with `OPENAI_STRONG_MODEL`):
+
+1. A **Claim Extractor** lists every factual claim with its exact wording.
+2. **Fact Checkers** research the claims in parallel with web search.
+3. An independent **Critic** re-checks every claim at the same time, without seeing the Fact Checkers' verdicts. Disagreements are flagged as "Checks disagree".
+
+Python locates every claim in your text, labels sources the model's own search did not return as "unverified", and enforces a call limit. A 1,500-word script takes about 10 calls. The original sentence-by-sentence pipeline is still available as `--mode legacy`.
+
 ## Quick mode
 
 The editor's default check, and `python main.py --quick --file script.docx` on the command line, uses a strong model (`gpt-6.2-sol` by default; override with `OPENAI_STRONG_MODEL`):

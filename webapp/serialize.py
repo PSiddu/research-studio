@@ -100,7 +100,7 @@ def script_json(script, text, live=False):
 def quick_json(run, text, live=False):
     """Serialize a quick-mode run in the same comment shape the editor uses.
     The blind second opinion is shown in the review slot."""
-    from quick import LABEL, uncovered_units
+    from quick import status_label, uncovered_units
     from scripts import index_units
 
     at = Offsets(text)
@@ -109,12 +109,13 @@ def quick_json(run, text, live=False):
     def unit_for(start):
         return next((u for u in units if u.start <= start < u.start + len(u.text)), None)
 
+    who = "Critic" if getattr(run, "mode", "quick") == "agentic" else "Second check"
     comments, unplaced = [], []
     for f in run.findings:
         if f.start is None:
             unplaced.append({"id": f.id, "quote": f.quote, "assertion": f.claim,
                              "verdict": f.final_verdict, "agreement": f.agreement,
-                             "explanation": f.explanation})
+                             "explanation": f.final_explanation})
             continue
         unit = unit_for(f.start)
         evidence = [{"title": s["title"], "url": s["url"], "stance": s["stance"],
@@ -122,25 +123,30 @@ def quick_json(run, text, live=False):
                      "relevance": "Found in this check's own search" if s["observed"]
                      else "Unverified: not returned by the model's search"} for s in f.sources]
         review = None
-        if f.second is not None or f.agreement in LABEL:
-            assessment = LABEL.get(f.agreement, "")
+        label = status_label(f)
+        if f.second is not None or label:
+            assessment = label
             context = []
             if f.second is not None:
-                assessment += f" Second check: {f.second['verdict']}."
+                assessment += f" {who}: {f.second['verdict']}."
                 context = [f.second["explanation"]]
                 evidence += [{"title": s["title"], "url": s["url"], "stance": s["stance"],
                               "passage": s["note"], "observed": s["observed"],
-                              "relevance": "Second check" + ("" if s["observed"] else " (unverified)")}
+                              "relevance": who + ("" if s["observed"] else " (unverified)")}
                              for s in f.second["sources"]]
             review = {"assessment": assessment.strip(), "confirmed": [], "context": context,
                       "contradictions": [], "concerns": []}
+        if f.verdict is None:
+            status = "pending" if live else "incomplete"
+        else:
+            status = "reviewed"
         comments.append({
             "id": f.id, "start": at(f.start), "end": at(f.end), "wording": text[f.start:f.end],
             "assertion": f.claim, "unit_id": unit.unit_id if unit else "",
             "paragraph": unit.line if unit else 0,
             "preliminary": live and f.agreement == "pending",
-            "status": "reviewed", "verdict": f.final_verdict, "agreement": f.agreement,
-            "explanation": f.explanation, "correction": f.correction,
+            "status": status, "verdict": f.final_verdict, "agreement": f.agreement,
+            "explanation": f.final_explanation, "correction": f.correction,
             "evidence": evidence, "review": review})
     skipped = []
     if not live:
@@ -148,7 +154,7 @@ def quick_json(run, text, live=False):
             skipped.append({"unit_id": unit.unit_id, "start": at(unit.start),
                             "end": at(unit.start + len(unit.text)), "text": unit.text,
                             "kind": kind, "reason": reason})
-    return {"complete": run.complete and not live, "live": live, "mode": "quick",
+    return {"complete": run.complete and not live, "live": live, "mode": getattr(run, "mode", "quick"),
             "calls_used": run.calls_used, "call_limit": run.call_limit, "units": len(units),
             "parts": len(run.parts), "parts_done": run.parts_done,
             "comments": comments, "skipped": skipped, "unplaced": unplaced}

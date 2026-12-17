@@ -66,6 +66,24 @@ The prior task left uncommitted application, prompt, test and evaluation work in
 
 `python -m webapp.server` serves a Google Docs-style editor (React app in `web/`, built to `web/dist`). Claims become margin comments; each comment has its own chat with the user-approved Comment Discussion role (`webapp/chat.py`, `prompts/comment_chat.md`), which may search but never changes verdicts and can offer a paragraph re-check. `--demo` fabricates labeled results with no API calls. Results stream in: `run_script` gained an optional read-only `on_script` hook (the only pipeline change; benchmark parity unchanged), and the server snapshots the live run on every agent call. Claims appear as "Checking…" after extraction and fill in as preliminary verdicts until the check finishes. Build digest (`cat *.py prompts/*.md`) is now `a06ebc929d2652015…`. 189 Python tests pass (16 in `tests/test_webapp.py`, one paid skip), 10 frontend tests pass (`cd web && npm test`), dev benchmark parity holds. The independent review found a blocking defect, now fixed: per-job event loops would break the SDK's shared HTTP client after the first call, so all jobs and chats now run on one long-lived loop. Its other fixes cover discussion loss on re-check, wrong incomplete messages, CRLF files, chat poisoning, framing headers and the sentence cap. Exercised in a browser in demo mode only; no live check or chat has run through the web app yet. Known gap: typing a character that matches the start of a highlighted sentence, immediately before it, can falsely mark that comment outdated (single-region diff).
 
+## Agentic mode (2026-12-17) — the default; live run 15/21 with 4 unchecked
+
+The user wanted the three-role design kept, but fast and accurate. `agentic.py` runs the three roles on `gpt-6.2-sol` at medium reasoning:
+1. A **Claim Extractor** lists every claim with its exact quote. It has no search and works on the whole script, split only above 30k characters with context passed along. Python anchors each quote.
+2. **Fact Checkers** research the claims in groups of 10, several at once, with web search (`prompts/agentic_checker.md`).
+3. A blind **Critic** (`prompts/agentic_critic.md`) reviews **every** claim in groups of 15. It runs at the same time as the checkers and never sees their verdicts. `quick.reconcile` labels each claim confirmed, disputed, unconfirmed or resolved.
+4. Missing answers are retried once, then marked incomplete. Defaults: 40 calls, at most 120. A 1,500-word script takes about 10 calls.
+
+First live run (`icw-agentic-1`): the extractor over-split the script into 104 claims, and the $1 guard stopped the run after 30 claims were fully checked (26 confirmed, 4 unconfirmed). Fixed in the extractor prompt. Second run (`icw-agentic-2`): 49 claims, 186 s, $0.66 measured. Graded 15 correct, 1 miss, 1 arguable wrong; 4 keys unchecked because the last research batch hit two API errors and the guard refused the retry. All checked script errors were caught. Next: a clean complete run, or test in the editor; the guard now logs error status codes.
+
+Agentic mode is the default in the editor ("Thorough · 3 agents"), the API and the CLI (`--mode agentic|quick|legacy`). Quick mode remains the cheaper option. The original pipeline is `legacy`, which the editor no longer offers.
+
+Offline:
+- 210 tests pass (`tests/test_agentic.py` has 8) with one paid skip.
+- Dev benchmark parity is exact.
+
+**Incident:** while I was making agentic the CLI default, an existing CLI test that expected the old pipeline ran the new mode with the real OpenAI client. `.env` supplied the key, so two offline suite runs probably made unguarded paid calls, estimated at $0.3–0.6 total and not recorded in any ledger. Fix: `tests/__init__.py` now sets a fake key, an unreachable base URL and disabled tracing unless `RUN_LIVE=1`. The test is pinned to `--mode legacy`.
+
 ## Quick mode (2026-12-17) — simplified; live verified on one script
 
 The first quick design was measured live (see EVALUATION_RESULTS "Quick mode live run"). It split the script into about 10-sentence parts and ran per-claim second opinions. Its accuracy matched the single Sol call, but a full run would cost about $2.5 and was no faster. The user then chose the simpler design that `quick.py` now implements:

@@ -98,7 +98,8 @@ class ScriptTests(TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "script.md"
             path.write_text(TEXT, encoding="utf-8")
-            for argv in (["--file", str(path)], ["--stdin"], []):
+            for argv in (["--mode", "legacy", "--file", str(path)], ["--mode", "legacy", "--stdin"],
+                         ["--mode", "legacy"]):
                 with patch("sys.stdin", StringIO(TEXT)), patch("main.save_report") as save, \
                         patch("main.run_script", return_value=execute()) as process, \
                         redirect_stdout(StringIO()) as out:

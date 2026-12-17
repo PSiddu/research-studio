@@ -234,3 +234,25 @@ Lead-scored on the 21 graded keys, this was the best result so far: 20 correct, 
   - Duplicated note sentences are labeled "No checkable factual claim identified" even when the same fact was checked elsewhere.
   - The music-credit lines were fact-checked (Q56, Q57).
 
+## Agentic mode live run (tag `icw-agentic-1`, $1 user grant, 2026-12-17): incomplete
+
+The extractor over-split the ICW script into 104 claims, about twice as many as the other modes found. At roughly $0.08 per research call, the $1 guard covered only the extraction and 6 research calls ($0.567 actual), so 74 claims were not finished and the run cannot be scored.
+
+- Timing: extraction took 72 s; each research batch took 50–70 s.
+- Results so far: of the 30 claims both agents checked, 26 were confirmed with sources and 4 were unconfirmed.
+- Fix: the extractor now groups related facts (`prompts/agentic_extractor.md`), and research outputs are capped at 10k tokens.
+- Projection after the fix (not measured): about 55 claims, 11 calls, about $0.85 and about 4 minutes at the editor's concurrency of 6.
+
+## Agentic mode live run (tag `icw-agentic-2`, +$1.50 user grant), lead-scored
+
+The extractor fix held: 49 claims, about 1 per 184 characters (previously 104). Calls: 1 extraction plus 11 research/Critic calls, 186 s.
+- Measured cost: $0.657 across 8 settled calls. Two research requests returned errors (status not logged), so the guard kept their worst-case bookings and the upper bound is $1.577.
+- The last Fact Checker batch, C41-C49, failed twice. After the errors the dollar guard refused the retry, so those 9 claims have no fact check. The Critic answered 5 of them, all Supported.
+- Graded keys (21): 15 correct, 1 miss, 1 wrong-listed, 4 not fact-checked.
+  - Miss: 4,800 km was rated Misleading as "not one continuous route", the same as quick mode.
+  - Wrong-listed: Gallatin's "only 4 canals" was Contradicted because Dismal Swamp already existed in 1808. Both agents agreed and it is arguable; quick mode made the same call.
+  - Not fact-checked: Mississippi, St. Lawrence and Chicago canal (the Critic alone was correct on all 3) and the Great Loop record.
+- All 3 checked script errors were caught: depth/width and speed limit Contradicted, Cape Cod 1918 Misleading. The record claim was not checked.
+- Agreement: 26 confirmed, 12 unconfirmed (the Critic answered from memory), 1 disputed (D&R 1690s: Misleading vs Supported), 1 resolved (Dismal Swamp 1826).
+- Timing: extraction 43 s; research batches about 56 s; the guard limited concurrency. Time-estimate constants were updated from these figures.
+

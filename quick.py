@@ -82,14 +82,14 @@ class Opinions(Record):
     opinions: list[Opinion]
 
 
-def strong_agent(name, prompt, output, max_tokens):
+def strong_agent(name, prompt, output, max_tokens, search=True):
     return Agent(
         name=name, model=STRONG_MODEL, instructions=instructions_for(prompt), output_type=output,
-        tools=[WebSearchTool()],
+        tools=[WebSearchTool()] if search else [],
         model_settings=ModelSettings(
             max_tokens=max_tokens,
             reasoning=Reasoning(effort=STRONG_EFFORT) if STRONG_EFFORT else None,
-            response_include=["web_search_call.action.sources"]),
+            response_include=["web_search_call.action.sources"] if search else None),
     )
 
 
@@ -180,6 +180,33 @@ def anchor(text, quote, start_from=0):
     return None
 
 
+class Placer:
+    """Anchors a call's quotes in order. Two claims taken from the same sentence
+    (identical quote, different claim) share its span; an identical quote with the
+    identical claim is a repetition and moves to the next occurrence. Other quotes
+    are searched from the previous quote's start, so clauses of one sentence and
+    later sentences both resolve forward."""
+
+    def __init__(self, text):
+        self.text, self.cursor, self.seen = text, 0, {}
+
+    def place(self, quote, claim):
+        key = quote.strip()
+        try:
+            previous = self.seen.get(key)
+            if previous is not None and claim not in previous[1]:
+                previous[1].add(claim)
+                return previous[0]
+            begin = previous[0][1] if previous is not None else self.cursor
+            span = anchor(self.text, quote, begin)
+        except Exception:  # A malformed quote is reported unplaced, never fatal.
+            return None
+        if span is not None:
+            self.cursor = span[0]
+            self.seen[key] = (span, {claim})
+        return span
+
+
 # ---- Run state ----------------------------------------------------------------
 
 @dataclass
@@ -190,13 +217,19 @@ class Finding:
     end: int | None
     quote: str
     claim: str
-    verdict: str
+    verdict: str | None   # None until a fact checker has answered (agentic mode)
     explanation: str
     correction: str | None
     sources: list
     needs_second: bool
     second: dict | None = None
     agreement: str = "not_needed"   # confirmed, disputed, unconfirmed, resolved, pending, failed, skipped
+
+    @property
+    def final_explanation(self):
+        if self.agreement == "resolved" and self.second:
+            return self.second["explanation"]
+        return self.explanation
 
     @property
     def final_verdict(self):
@@ -222,7 +255,8 @@ class QuickRun:
     @property
     def complete(self):
         return (self.finished and not self.failed_parts
-                and all(f.agreement not in ("pending", "failed", "skipped") for f in self.findings))
+                and all(f.verdict is not None and f.agreement not in ("pending", "failed", "skipped")
+                        for f in self.findings))
 
 
 # Measured on gpt-6.2-sol, medium reasoning (ICW script, 9,024 characters):
@@ -269,6 +303,8 @@ def reconcile(first, second):
     counts as confirmation when the second check's own search saw a source."""
     other = second["verdict"]
     seen = any(s["observed"] for s in second["sources"])
+    if other == first and (seen or first in ("Non-verifiable", "Insufficient evidence")):
+        return "confirmed"
     if first in FALSEISH:
         if other in FALSEISH:
             return "confirmed" if seen else "unconfirmed"
@@ -342,17 +378,13 @@ async def run_quick(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENCY,
             run.parts_done += 1
             changed("Checking claims")
             return
-        cursor = 0
+        placer = Placer(part.text)
         for claim in output.claims:
             sources = mark_sources(claim.sources, observed)
-            try:
-                span = anchor(part.text, claim.quote, cursor)
-            except Exception:  # A malformed quote is reported unplaced, never fatal.
-                span = None
+            span = placer.place(claim.quote, claim.claim)
             start = end = None
             if span is not None:
                 start, end = part.start + span[0], part.start + span[1]
-                cursor = span[1]
             run.findings.append(Finding(
                 f"Q{len(run.findings) + 1}", part.index, start, end, claim.quote, claim.claim,
                 claim.verdict, claim.explanation, claim.correction, sources,
@@ -437,42 +469,54 @@ def uncovered_units(run):
     return rows
 
 
-LABEL = {"confirmed": "Confirmed by an independent second check.",
+LABEL = {"confirmed": "Confirmed by an independent check.",
          "disputed": "Independent checks disagree. Verify this claim yourself.",
-         "unconfirmed": "An independent second check could not confirm this verdict.",
-         "resolved": "Only the second check found evidence; treat as a single check.",
-         "failed": "The second check failed to run.",
-         "skipped": "No second check: the call limit was reached.",
-         "pending": "Second check still running."}
+         "unconfirmed": "An independent check could not confirm this verdict.",
+         "resolved": "Only the independent check found evidence; treat as a single check.",
+         "failed": "The independent check did not finish.",
+         "skipped": "No independent check: the call limit was reached.",
+         "pending": "Independent check still running."}
 
 
-def render_quick(run, receipt):
-    """Markdown report for a quick-mode run."""
+def status_label(finding):
+    """The agreement note, or a note that the fact check itself is missing."""
+    if finding.verdict is None:
+        if finding.agreement == "pending":
+            return ""
+        return "The fact check did not finish; any Critic view shown is a single check."
+    return LABEL.get(finding.agreement, "")
+
+
+def render_quick(run, receipt, mode="quick mode"):
+    """Markdown report for a quick-mode or agentic-mode run."""
     status = "Complete" if run.complete else "INCOMPLETE"
-    lines = [f"# Script fact-check (quick mode) — {status}", "", receipt, "",
+    lines = [f"# Script fact-check ({mode}) — {status}", "", receipt, "",
              f"- Claims checked — {len(run.findings)}",
              f"- AI calls — {run.calls_used}/{run.call_limit} (model {STRONG_MODEL})",
              f"- Parts that failed — {len(run.failed_parts)}", "",
              "Sources marked unverified were not returned by the model's own search in that call.",
              "Source notes are model summaries, not verified quotations.", ""]
     for f in run.findings:
-        verdict = "Disputed" if f.agreement == "disputed" else f.final_verdict
+        verdict = ("Disputed" if f.agreement == "disputed"
+                   else f.final_verdict or "Not checked")
         where = (f"characters [{f.start}, {f.end})" if f.start is not None
                  else "quote not found in the script")
         lines += [f"## {f.id} · {verdict}", "", f"> {f.quote}", "", f"*{where}*", "",
-                  f"**Claim** — {f.claim}", "", f.explanation, ""]
+                  f"**Claim** — {f.claim}", "", f.final_explanation, ""]
         if f.correction:
             lines += [f"**Suggested fix** — {f.correction}", ""]
         for s in f.sources:
             tag = "found in search" if s["observed"] else "unverified"
             lines.append(f"- {s['stance']} · [{s['title']}](<{s['url']}>) ({tag}) — {s['note']}")
         if f.second:
-            lines += ["", f"**Second opinion — {f.second['verdict']}** — {f.second['explanation']}"]
+            who = "Second opinion" if mode == "quick mode" else "Critic"
+            lines += ["", f"**{who} — {f.second['verdict']}** — {f.second['explanation']}"]
             for s in f.second["sources"]:
                 tag = "found in search" if s["observed"] else "unverified"
                 lines.append(f"- {s['stance']} · [{s['title']}](<{s['url']}>) ({tag}) — {s['note']}")
-        if f.agreement in LABEL:
-            lines += ["", f"*{LABEL[f.agreement]}*"]
+        label = status_label(f)
+        if label:
+            lines += ["", f"*{label}*"]
         lines.append("")
     skipped = uncovered_units(run)
     if skipped:

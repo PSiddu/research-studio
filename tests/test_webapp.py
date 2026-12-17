@@ -159,7 +159,7 @@ class ServerTests(TestCase):
         return response.status, json.loads(raw) if kind.startswith("application/json") else raw
 
     def test_check_lifecycle_and_report(self):
-        status, job = self.call("POST", "/api/checks", {"text": TEXT, "call_limit": 50, "mode": "thorough"})
+        status, job = self.call("POST", "/api/checks", {"text": TEXT, "call_limit": 50, "mode": "legacy"})
         self.assertEqual(status, 202)
         job = self.wait(job["id"])
         self.assertEqual(job["status"], "done")
@@ -240,7 +240,7 @@ class ServerTests(TestCase):
         text = ("The canal opened in 1829 after many years.\n\nI think boats are fun.\n\n"
                 "The river runs two thousand miles long.\n")
         self.assertEqual(self.call("POST", "/api/checks", {"text": text, "mode": "bogus"})[0], 400)
-        status, job = self.call("POST", "/api/checks", {"text": text, "call_limit": 20})
+        status, job = self.call("POST", "/api/checks", {"text": text, "call_limit": 20, "mode": "quick"})
         self.assertEqual((status, job["mode"]), (202, "quick"))
         partials = []
         for _ in range(400):
@@ -266,6 +266,29 @@ class ServerTests(TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b"quick mode", report)
 
+    def test_agentic_is_default_with_three_roles(self):
+        self.app.runner = DemoRunner(delay=0.05)
+        text = ("The canal opened in 1829 after many years.\n\nI think boats are fun.\n\n"
+                "The river runs two thousand miles long.\n")
+        status, job = self.call("POST", "/api/checks", {"text": text})
+        self.assertEqual((status, job["mode"]), (202, "agentic"))
+        for _ in range(400):
+            view = self.call("GET", f"/api/checks/{job['id']}")[1]
+            if view["status"] != "running":
+                break
+            time.sleep(0.02)
+        self.assertEqual(view["status"], "done")
+        result = view["result"]
+        self.assertEqual((result["mode"], result["calls_used"]), ("agentic", 3))
+        self.assertTrue(result["complete"])
+        for c in result["comments"]:
+            self.assertEqual(text[c["start"]:c["end"]], c["wording"])
+            self.assertEqual(c["status"], "reviewed")
+            self.assertIn("Critic:", c["review"]["assessment"])
+        status, report = self.call("GET", f"/api/checks/{job['id']}/report.md")
+        self.assertIn(b"three-agent check", report)
+        self.assertEqual(self.call("POST", "/api/checks", {"text": text, "call_limit": 500})[0], 400)
+
     def test_text_import_normalizes_line_endings(self):
         encoded = base64.b64encode(b"One.\r\nTwo.\rThree.").decode()
         data = self.call("POST", "/api/import", {"name": "a.txt", "data": encoded})[1]
@@ -274,7 +297,7 @@ class ServerTests(TestCase):
     def test_running_check_streams_partial_results(self):
         self.app.runner = DemoRunner(delay=0.1)
         text = "\n".join(f"Fact number {i} is stated here plainly." for i in range(9))
-        job = self.call("POST", "/api/checks", {"text": text, "mode": "thorough"})[1]
+        job = self.call("POST", "/api/checks", {"text": text, "mode": "legacy"})[1]
         seen = []
         for _ in range(400):
             view = self.call("GET", f"/api/checks/{job['id']}")[1]

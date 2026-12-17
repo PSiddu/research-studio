@@ -26,8 +26,10 @@ export default function App() {
   const [hidden, setHidden] = useState<Set<Tone>>(new Set());
   const [showResolved, setShowResolved] = useState(false);
   const [sending, setSending] = useState<Set<string>>(new Set());
-  const [mode, setMode] = useState<Mode>(() => (localStorage.getItem("research-studio:mode") as Mode) || "quick");
-  const [limits, setLimits] = useState<Record<Mode, number>>({ quick: 12, thorough: 400 });
+  // Agentic is the default; a mode saved by an older version ("thorough") maps to it.
+  const [mode, setMode] = useState<Mode>(() => localStorage.getItem("research-studio:mode") === "quick" ? "quick" : "agentic");
+  const [limits, setLimits] = useState<Record<Mode, number>>({ agentic: 60, quick: 12 });
+  const maxLimit = server?.mode_limits?.[mode] ?? (mode === "quick" ? 60 : 120);
   const callLimit = limits[mode];
   const setCallLimit = (value: number) => setLimits((l) => ({ ...l, [mode]: value }));
   const [settings, setSettings] = useState(false);
@@ -43,7 +45,7 @@ export default function App() {
   useEffect(() => { saveJob(job); }, [job]);
   useEffect(() => { localStorage.setItem("research-studio:mode", mode); }, [mode]);
   useEffect(() => {
-    api.health().then((h) => { setServer(h); setLimits((l) => ({ quick: Math.min(h.quick_default_calls ?? l.quick, h.max_calls), thorough: Math.min(l.thorough, h.max_calls) })); })
+    api.health().then((h) => { setServer(h); setLimits((l) => ({ quick: h.quick_default_calls ?? l.quick, agentic: h.agentic_default_calls ?? l.agentic })); })
       .catch((e: Error) => setError(e.message));
   }, []);
 
@@ -318,28 +320,28 @@ export default function App() {
                 <fieldset className="modes">
                   <legend>Check mode</legend>
                   <label className="check">
-                    <input type="radio" name="mode" checked={mode === "quick"} onChange={() => setMode("quick")} />
-                    <span><strong>Quick</strong> · {server?.strong_model ?? "strong model"} checks the whole script in one pass, then a blind second check re-examines every claim it marked false or misleading. A few minutes.</span>
+                    <input type="radio" name="mode" checked={mode === "agentic"} onChange={() => setMode("agentic")} />
+                    <span><strong>Thorough · 3 agents</strong> · a Claim Extractor lists every claim, Fact Checkers research them in parallel, and an independent Critic re-checks every verdict without seeing it. About 4–6 minutes.</span>
                   </label>
                   <label className="check">
-                    <input type="radio" name="mode" checked={mode === "thorough"} onChange={() => setMode("thorough")} />
-                    <span><strong>Thorough</strong> · the original claim-by-claim pipeline with quote-level evidence checks. Much slower.</span>
+                    <input type="radio" name="mode" checked={mode === "quick"} onChange={() => setMode("quick")} />
+                    <span><strong>Quick</strong> · cheaper: {server?.strong_model ?? "strong model"} checks the whole script in one pass, then a blind second check re-examines every claim it marked false or misleading. A few minutes.</span>
                   </label>
                 </fieldset>
                 <label>
                   Max AI calls per check
-                  <input type="number" min={1} max={mode === "quick" ? 60 : server?.max_calls ?? 400} value={callLimit}
-                    onChange={(e) => setCallLimit(Math.max(1, Math.min(mode === "quick" ? 60 : server?.max_calls ?? 400, Number(e.target.value) || 1)))} />
+                  <input type="number" min={1} max={maxLimit} value={callLimit}
+                    onChange={(e) => setCallLimit(Math.max(1, Math.min(maxLimit, Number(e.target.value) || 1)))} />
                 </label>
                 <p>{mode === "quick"
                   ? "A safety ceiling on cost. Quick mode normally uses 2 calls (one check, one second check); very long scripts use a few more."
-                  : "A safety ceiling on cost. A 1,500-word script needs roughly 250–300 calls; a check that hits the limit leaves some claims unfinished."}</p>
+                  : "A safety ceiling on cost. Thorough mode uses about one call per 10 claims for research plus one per 15 for the Critic: roughly 10 calls for a 1,500-word script."}</p>
               </div>
             ) : null}
           </div>
           <button className="btn primary" disabled={locked || !doc.text.trim() || (server !== null && !server.api_key)}
             onClick={checkAll}>
-            {doc.comments.length ? "Check again" : "Check facts"}{mode === "thorough" ? " (thorough)" : ""}
+            {doc.comments.length ? "Check again" : "Check facts"}{mode === "quick" ? " (quick)" : ""}
           </button>
         </div>
       </header>
@@ -358,6 +360,8 @@ export default function App() {
             {job.kind === "full" ? "Fact-checking your script" : "Re-checking a paragraph"} · {stage}
             {partial?.mode === "quick"
               ? (partial.comments.length ? ` · ${partial.comments.length} claims found · double-checking flagged ones` : "")
+              : partial?.mode === "agentic"
+              ? (partial.comments.length ? ` · ${partial.comments.filter((c) => c.status !== "pending").length} of ${partial.comments.length} claims researched` : "")
               : liveCounts && liveCounts.total ? ` · ${liveCounts.done} of ${liveCounts.total} claims checked` : ""}
             {progress ? ` · ${progress.used} AI calls (limit ${progress.limit})` : ""}
           </span>
@@ -402,7 +406,7 @@ export default function App() {
                 <strong>How it works</strong>
                 <ol>
                   <li>Paste or type your script, or open a .docx.</li>
-                  <li>Press <em>Check facts</em>. A strong AI model researches every claim on the web; doubtful verdicts get a blind second check. (⚙ switches to the slower thorough mode.)</li>
+                  <li>Press <em>Check facts</em>. Three AI agents work on it: one finds every claim, others research them on the web, and an independent critic double-checks every verdict. (⚙ switches to the cheaper quick mode.)</li>
                   <li>Comments appear here next to each claim. Click one to see sources and chat about it.</li>
                 </ol>
               </div>
