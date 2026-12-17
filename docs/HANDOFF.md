@@ -99,8 +99,8 @@ creating a Linux Python 3.13 venv from `requirements.txt` (e.g. with `uv`).
 ## Web editor (added 2026-12-17)
 
 `python -m webapp.server` (add `--demo` for fabricated, offline results) serves the
-React editor from `web/dist`; rebuild with `cd web && npm run build`. See README
-"Web editor" and ARCHITECTURE "Web editor". It has been exercised in demo mode
+React editor from `web/dist`; rebuild with `cd web && npm run build`. See REFERENCE
+(docs/REFERENCE.md) "Web editor" and ARCHITECTURE "Web editor". It has been exercised in demo mode
 only; the first live use will be the user's own, on their key. The Comment
 Discussion chat role is a user-approved exception to the three-role rule.
 For streaming, `run_script` has an optional read-only `on_script` hook; the build
