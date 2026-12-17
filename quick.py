@@ -21,7 +21,9 @@ baselines"). The thorough pipeline in scripts.py is unchanged and still availabl
 import asyncio
 from dataclasses import dataclass, field
 import os
+import random
 import re
+import sys
 import time
 from typing import Literal
 
@@ -82,15 +84,45 @@ class Opinions(Record):
     opinions: list[Opinion]
 
 
-def strong_agent(name, prompt, output, max_tokens, search=True):
+def strong_agent(name, prompt, output, max_tokens, search=True, effort=None, max_searches=None):
+    """effort overrides OPENAI_STRONG_EFFORT for roles that need less reasoning;
+    max_searches caps web searches per call (each search costs a fee plus the
+    page text it adds to the input)."""
+    effort = effort or STRONG_EFFORT
     return Agent(
         name=name, model=STRONG_MODEL, instructions=instructions_for(prompt), output_type=output,
         tools=[WebSearchTool()] if search else [],
         model_settings=ModelSettings(
             max_tokens=max_tokens,
-            reasoning=Reasoning(effort=STRONG_EFFORT) if STRONG_EFFORT else None,
-            response_include=["web_search_call.action.sources"] if search else None),
+            reasoning=Reasoning(effort=effort) if effort else None,
+            response_include=["web_search_call.action.sources"] if search else None,
+            extra_body={"max_tool_calls": max_searches} if search and max_searches else None),
     )
+
+
+# USD per million tokens (input, cached input, output) and per web search, for
+# the cost readout. Unknown models show no cost.
+PRICES = {"gpt-6.2-sol": (2.00, 0.10, 10.00, 0.01), "gpt-4.1-mini": (0.40, 0.10, 1.60, 0.01)}
+
+
+def call_cost(result, model=None):
+    """Estimated USD for one finished agent run, from its reported usage."""
+    prices = PRICES.get(model or STRONG_MODEL)
+    if prices is None:
+        return None
+    inp, cached_rate, out, per_search = prices
+    total = 0.0
+    for response in getattr(result, "raw_responses", ()) or ():
+        usage = getattr(response, "usage", None)
+        if usage is None:
+            continue
+        details = getattr(usage, "input_tokens_details", None)
+        cached = getattr(details, "cached_tokens", 0) or 0
+        total += ((usage.input_tokens - cached) * inp + cached * cached_rate
+                  + usage.output_tokens * out) / 1_000_000
+        total += per_search * sum(1 for item in getattr(response, "output", ()) or ()
+                                  if getattr(item, "type", "") == "web_search_call")
+    return total
 
 
 # Output caps include reasoning tokens. A ~10-sentence part used well under this.
@@ -207,6 +239,104 @@ class Placer:
         return span
 
 
+# ---- Calling the model ----
+
+# Error types worth waiting out: the request was rejected or dropped before any
+# answer, so retrying cannot double-count work (OpenAI does not bill these).
+TRANSIENT = ("RateLimitError", "InternalServerError", "APIConnectionError", "APITimeoutError",
+             "ServiceUnavailableError", "APIStatusError")
+BACKOFF_SECONDS = (10, 30, 60, 90)  # waits before each further attempt of one call
+
+
+class Throttle:
+    """Shared by every call in one run. A rate-limit answer pauses all new calls
+    for the backoff period and halves how many may run at once (down to one), so a
+    run slows itself to what the account allows instead of failing."""
+
+    def __init__(self, limit):
+        self.limit, self.active, self.resume_at = max(1, limit), 0, 0.0
+        self.changed = asyncio.Condition()
+
+    async def __aenter__(self):
+        async with self.changed:
+            while True:
+                wait = self.resume_at - time.monotonic()
+                if wait <= 0 and self.active < self.limit:
+                    break
+                try:
+                    await asyncio.wait_for(self.changed.wait(), max(wait, 0.05) if wait > 0 else None)
+                except asyncio.TimeoutError:
+                    pass
+            self.active += 1
+
+    async def __aexit__(self, *exc):
+        async with self.changed:
+            self.active -= 1
+            self.changed.notify_all()
+
+    async def slow_down(self, seconds):
+        async with self.changed:
+            self.limit = max(1, self.limit // 2)
+            self.resume_at = max(self.resume_at, time.monotonic() + seconds)
+            self.changed.notify_all()
+
+
+def error_kind(reason):
+    found = re.search(r"\((\w+)\)", reason or "")
+    return found.group(1) if found else ""
+
+
+def plain_reason(reason):
+    reason = reason or ""
+    kind = error_kind(reason)
+    if kind == "RateLimitError":
+        return "OpenAI's rate limit for your account was reached (too many requests at once)"
+    if kind in ("InternalServerError", "ServiceUnavailableError", "APIStatusError"):
+        return "OpenAI returned server errors"
+    if kind in ("APIConnectionError", "APITimeoutError"):
+        return "the connection to OpenAI failed"
+    if kind == "AuthenticationError":
+        return "the OpenAI API key was rejected"
+    if kind in ("BadRequestError", "NotFoundError", "PermissionDeniedError"):
+        return f"OpenAI refused the request ({kind}); the model may not be available to your account"
+    if "timed out" in reason:
+        return "an AI call took too long and timed out"
+    if "Call limit reached" in reason:
+        return "the AI call limit ran out"
+    if "returned no answer" in reason:
+        return "the AI skipped some claims twice"
+    return reason.rstrip(".") or "an unknown error"
+
+
+async def patient_invoke(agent, payload, runner, timeout, observe, log=None, throttle=None):
+    """invoke() with backoff for transient API errors. All attempts are one call
+    against the run's limit: rejected requests produce no answer and no charge."""
+    throttle = throttle or Throttle(1)
+    for attempt in range(len(BACKOFF_SECONDS) + 1):
+        try:
+            async with throttle:
+                return await invoke(agent, payload, [], runner, timeout=timeout, observe=observe)
+        except WorkflowError as exc:
+            kind = error_kind(str(exc))
+            if kind not in TRANSIENT or attempt == len(BACKOFF_SECONDS):
+                if log:
+                    log(f"{agent.name}: {exc}")
+                raise
+            wait = BACKOFF_SECONDS[attempt] * (1 + random.random() / 2)
+            if kind == "RateLimitError":
+                await throttle.slow_down(wait)
+            if log:
+                log(f"{agent.name}: {kind}; retrying in {wait:.0f} s"
+                    + (f", at most {throttle.limit} at once" if kind == "RateLimitError" else ""))
+            await asyncio.sleep(wait)
+
+
+def log_problem(message):
+    """One line per failed or retried call in the server terminal: agent and error
+    type only, never request or response text."""
+    print(f"[check] {message}", file=sys.stderr, flush=True)
+
+
 # ---- Run state ----------------------------------------------------------------
 
 @dataclass
@@ -251,6 +381,13 @@ class QuickRun:
     finished: bool = False
     started: float = field(default_factory=time.monotonic)
     checked_at: float | None = None
+    problems: list[str] = field(default_factory=list)  # plain-language reasons work did not finish
+    cost_usd: float = 0.0  # estimated from reported usage of finished calls
+
+    def note_problem(self, reason):
+        text = plain_reason(reason)
+        if text not in self.problems:
+            self.problems.append(text)
 
     @property
     def complete(self):
@@ -345,6 +482,12 @@ async def run_quick(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENCY,
     if len(run.parts) > call_limit:
         raise WorkflowError(f"The script has {len(run.parts)} parts; raise the call limit above that.")
     slots = asyncio.Semaphore(concurrency)
+    throttle = Throttle(concurrency)  # slows the whole run on rate limits
+
+    def add_cost(result):
+        cost = call_cost(result)
+        if cost is not None:
+            run.cost_usd += cost
 
     def changed(stage):
         if progress is not None:
@@ -359,8 +502,10 @@ async def run_quick(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENCY,
                 raise WorkflowError("Call limit reached.")
             run.calls_used += 1
             changed(stage)
-            output = await invoke(agent, payload, [], runner, timeout=timeout,
-                                  observe=lambda result: observed.update(observed_urls(result)))
+            output = await patient_invoke(agent, payload, runner, timeout,
+                                          lambda result: (observed.update(observed_urls(result)),
+                                                          add_cost(result)),
+                                          log_problem, throttle)
         return output, observed
 
     async def check(part):
@@ -375,6 +520,7 @@ async def run_quick(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENCY,
                 error = str(exc)
         if output is None:
             run.failed_parts[part.index] = error
+            run.note_problem(error)
             run.parts_done += 1
             changed("Checking claims")
             return
@@ -407,7 +553,8 @@ async def run_quick(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENCY,
                                "context": excerpt(f)} for f in batch]}
         try:
             output, observed = await call(second_opinion, payload, OPINION_TIMEOUT, "Second check")
-        except WorkflowError:
+        except WorkflowError as exc:
+            run.note_problem(str(exc))
             for f in batch:
                 f.agreement = "failed"
             changed("Second check")
@@ -472,6 +619,7 @@ def uncovered_units(run):
 LABEL = {"confirmed": "Confirmed by an independent check.",
          "disputed": "Independent checks disagree. Verify this claim yourself.",
          "unconfirmed": "An independent check could not confirm this verdict.",
+         "sourced": "Backed by a source the Fact Checker found; the Critic could not judge it from memory.",
          "resolved": "Only the independent check found evidence; treat as a single check.",
          "failed": "The independent check did not finish.",
          "skipped": "No independent check: the call limit was reached.",
@@ -493,6 +641,7 @@ def render_quick(run, receipt, mode="quick mode"):
     lines = [f"# Script fact-check ({mode}) — {status}", "", receipt, "",
              f"- Claims checked — {len(run.findings)}",
              f"- AI calls — {run.calls_used}/{run.call_limit} (model {STRONG_MODEL})",
+             f"- Estimated cost — about ${run.cost_usd:.2f} (from reported token and search usage)",
              f"- Parts that failed — {len(run.failed_parts)}", "",
              "Sources marked unverified were not returned by the model's own search in that call.",
              "Source notes are model summaries, not verified quotations.", ""]

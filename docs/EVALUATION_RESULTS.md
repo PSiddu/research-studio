@@ -256,3 +256,39 @@ The extractor fix held: 49 claims, about 1 per 184 characters (previously 104). 
 - Agreement: 26 confirmed, 12 unconfirmed (the Critic answered from memory), 1 disputed (D&R 1690s: Misleading vs Supported), 1 resolved (Dismal Swamp 1826).
 - Timing: extraction 43 s; research batches about 56 s; the guard limited concurrency. Time-estimate constants were updated from these figures.
 
+## User editor run: French-education script, three-agent check after the cost rework (2026-12-17)
+
+Input: the user's 2,670-word script (outline, then "ACTUAL SCRIPT", then sources), 18,215 characters. There is no answer key, so these are lead spot-checks.
+- The run completed: 69 claims, 7 calls, 0 failures, no rate-limit failures. The report did not include cost; a cost line was added afterwards.
+- Verdicts: 38 Supported, 18 Insufficient, 7 Misleading, 5 Contradicted, 1 Disputed.
+- Agreement: 54 confirmed, 14 unconfirmed, 1 disputed.
+- Good catches:
+  - Section 93 does not cover territories.
+  - The Official Languages Act's September 9, 1969 date is its coming into force.
+  - "French is the only language besides English on every continent" is false (Spanish).
+  - There is no universal 50% immersion minimum.
+  - The census rate for immigrants is a different population.
+  - 7.1% was Supported with a StatCan source.
+- Weaknesses:
+  - Over-strict: Newfoundland's quote was called Contradicted where Misleading at most fits; there were nitpicky Misleading calls on C63 and C66.
+  - Many Insufficient verdicts on the narrator's speculation and opinions.
+  - The two intro claims were anchored in the outline, not the final script, so the final sentences showed as "no claim".
+  - Claim IDs were out of order across parts.
+  - The memory Critic cast doubt on sourced statistics (the 7.1% claim was labeled unconfirmed).
+- Fixes: the extractor prefers the final script and skips hedged speculation; the checker uses Non-verifiable for opinions; claims are numbered by position; a new `sourced` label applies when the Critic is unsure but the Fact Checker has an observed source; the report shows the estimated cost.
+
+## User editor run 2, French script (2026-12-17): $0.53, complete
+
+- Run: 55 claims, 6 calls, complete; the estimated cost was $0.53, above the user's $0.25 target.
+- Unchecked sentences: the 74 listed were all notes, links, questions, opinions or the narrator's anecdotes. There were no failures; the editor wording ("not fact-checked") made them read as misses.
+- Defects:
+  - The same claims were extracted and checked twice (outline plus final script).
+  - The intro sentences were skipped as hedged ("more than likely").
+- Fixes:
+  - Extraction now runs as one call up to 30k characters.
+  - Duplicate claims are checked once, at the last occurrence.
+  - Fact Checker: low reasoning (`OPENAI_CHECKER_EFFORT` restores medium), 2 searches, one source per claim, and short notes and explanations; the Critic's explanations are also shorter.
+  - The server terminal logs each call's cost and tokens.
+  - The editor labels non-claims as "nothing to fact-check".
+- Estimate after the fixes, **not measured**: about $0.25 for this 2,670-word document and about $0.15 for a 1,500-word script.
+

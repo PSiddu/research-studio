@@ -18,7 +18,10 @@ observation labels, call budgets and reporting. The three-role pipeline stays
 available as thorough mode and remains the benchmarked path. Update (user,
 2026-12-17): agentic mode (`agentic.py`) is now the default. It runs the three
 roles on the strong model: a Claim Extractor, parallel Fact Checkers and a
-blind Critic that reviews every claim at the same time as the checkers. The
+blind Critic that reviews every claim at the same time as the checkers. Cost
+update (user, 2026-12-17, target under $0.25 per script): the Critic reviews
+from its own knowledge without web search, so it can flag disagreements but
+never overrides the Fact Checker. The
 original pipeline remains as `legacy` mode (CLI `--mode legacy`, API only in
 the editor) and is still what the offline benchmark measures. A paragraph re-check
 in the editor uses the mode the user selected.

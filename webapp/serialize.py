@@ -155,6 +155,8 @@ def quick_json(run, text, live=False):
                             "end": at(unit.start + len(unit.text)), "text": unit.text,
                             "kind": kind, "reason": reason})
     return {"complete": run.complete and not live, "live": live, "mode": getattr(run, "mode", "quick"),
+            "problems": list(getattr(run, "problems", [])),
+            "cost_usd": round(getattr(run, "cost_usd", 0.0), 4),
             "calls_used": run.calls_used, "call_limit": run.call_limit, "units": len(units),
             "parts": len(run.parts), "parts_done": run.parts_done,
             "comments": comments, "skipped": skipped, "unplaced": unplaced}

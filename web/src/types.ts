@@ -51,6 +51,8 @@ export interface ServerSkipped {
 
 export interface CheckResult {
   complete: boolean;
+  problems?: string[];
+  cost_usd?: number;
   calls_used: number;
   call_limit: number;
   units: number;
@@ -126,7 +128,7 @@ export interface Doc {
   comments: DocComment[];
   skipped: Skip[];
   unplaced?: Unplaced[];
-  lastCheck: { complete: boolean; calls_used: number; call_limit: number; jobId: string; at: string } | null;
+  lastCheck: { complete: boolean; calls_used: number; call_limit: number; cost_usd?: number; jobId: string; at: string } | null;
 }
 
 export interface ActiveJob {

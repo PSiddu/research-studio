@@ -103,6 +103,7 @@ export default function App() {
       ],
       lastCheck: active.kind === "full"
         ? { complete: data.complete, calls_used: data.calls_used, call_limit: data.call_limit,
+            cost_usd: data.cost_usd,
             jobId: active.id, at: new Date().toISOString() }
         : current.lastCheck,
     });
@@ -111,9 +112,12 @@ export default function App() {
     if (!data.complete) {
       const parts = [];
       if (data.comments.some((c) => c.status !== "reviewed")) parts.push("some claims are marked “Not finished”");
-      if (unaccounted) parts.push(`${unaccounted} sentence${unaccounted > 1 ? "s" : ""} couldn't be processed (see “not fact-checked” in the summary)`);
+      if (unaccounted) parts.push(`${unaccounted} sentence${unaccounted > 1 ? "s" : ""} couldn't be processed (see the list under the summary)`);
+      const why = data.problems?.length
+        ? ` Cause: ${data.problems.join("; ")}. Re-check the affected paragraphs, or run the check again in a minute.`
+        : " Re-check the affected paragraphs, or run the check again.";
       setError(parts.length
-        ? `The check didn't fully finish: ${parts.join(" and ")}. The AI call limit may have run out.`
+        ? `The check didn't fully finish: ${parts.join(" and ")}.${why}`
         : "No checkable factual claims were found.");
     }
   }, []);
@@ -364,6 +368,7 @@ export default function App() {
               ? (partial.comments.length ? ` · ${partial.comments.filter((c) => c.status !== "pending").length} of ${partial.comments.length} claims researched` : "")
               : liveCounts && liveCounts.total ? ` · ${liveCounts.done} of ${liveCounts.total} claims checked` : ""}
             {progress ? ` · ${progress.used} AI calls (limit ${progress.limit})` : ""}
+            {partial?.cost_usd ? ` · about $${partial.cost_usd.toFixed(2)} so far` : ""}
           </span>
           <span className="spacer" />
           <span className="hint" title="Time left is estimated from the script's length and how long similar checks took.">Editing is paused until the check finishes.</span>

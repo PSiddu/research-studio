@@ -52,3 +52,8 @@ The active skill on disk still describes an unconditional three-role loop for si
 - Kept: legacy pipeline (benchmark coverage, quote-level evidence contracts).
 - Lesson: changing a CLI default can turn an offline test into a paid live call. Offline tests now block the network and tracing in `tests/__init__.py`.
 
+## Agentic mode cost target and rate limits (2026-12-17)
+
+- The user requires under $0.25 per script with no hard stop. They chose a Critic without search over a Critic limited to doubtful claims. Trade-off: the Critic can only flag disagreements and no longer independently confirms with sources; the Fact Checker's observed sources carry the evidence.
+- Rate limits are handled by waiting it out with backoff, and the run halves its concurrency on each rate limit. Failing fast was rejected because the user's account hit rate limits at 6 concurrent calls.
+

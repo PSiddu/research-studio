@@ -69,7 +69,7 @@ export function Summary({ doc, hidden, showResolved, onToggle, onShowResolved, o
       {doc.skipped.length ? (
         <div className="skipped">
           <button className="link" onClick={() => setShowSkipped(!showSkipped)}>
-            {showSkipped ? "Hide" : "Show"} {doc.skipped.length} sentence{doc.skipped.length === 1 ? "" : "s"} not fact-checked
+            {showSkipped ? "Hide" : "Show"} {skippedLabel(doc.skipped)}
           </button>
           {showSkipped ? (
             <ul>
@@ -96,10 +96,23 @@ export function Summary({ doc, hidden, showResolved, onToggle, onShowResolved, o
       ) : null}
       {doc.lastCheck ? (
         <p className="muted small">
-          Last full check {new Date(doc.lastCheck.at).toLocaleString()} · {doc.lastCheck.calls_used} AI calls
+          Last full check {new Date(doc.lastCheck.at).toLocaleString()} · {doc.lastCheck.calls_used} AI calls{doc.lastCheck.cost_usd ? ` · about $${doc.lastCheck.cost_usd.toFixed(2)}` : ""}
           {doc.lastCheck.complete ? "" : " · some claims unfinished"}
         </p>
       ) : null}
     </nav>
   );
 }
+
+/** Sentences with nothing to check (notes, links, opinions) are not failures;
+ * only unprocessed or unmatched ones are. Say which is which. */
+function skippedLabel(skipped: { kind: string }[]): string {
+  const failed = skipped.filter((s) => s.kind === "unaccounted" || s.kind === "unplaced").length;
+  const nothing = skipped.length - failed;
+  const plural = (n: number) => (n === 1 ? "" : "s");
+  const parts = [];
+  if (nothing) parts.push(`${nothing} sentence${plural(nothing)} with nothing to fact-check (notes, links, opinions, questions)`);
+  if (failed) parts.push(`${failed} that couldn't be checked`);
+  return parts.join(" and ");
+}
+

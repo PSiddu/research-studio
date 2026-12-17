@@ -76,6 +76,11 @@ The user wanted the three-role design kept, but fast and accurate. `agentic.py` 
 
 First live run (`icw-agentic-1`): the extractor over-split the script into 104 claims, and the $1 guard stopped the run after 30 claims were fully checked (26 confirmed, 4 unconfirmed). Fixed in the extractor prompt. Second run (`icw-agentic-2`): 49 claims, 186 s, $0.66 measured. Graded 15 correct, 1 miss, 1 arguable wrong; 4 keys unchecked because the last research batch hit two API errors and the guard refused the retry. All checked script errors were caught. Next: a clean complete run, or test in the editor; the guard now logs error status codes.
 
+**Cost and rate-limit rework (2026-12-17, after user feedback; offline verified only):** the user's editor runs failed with `RateLimitError` and cost too much (target under $0.25 per script, with no hard stop).
+- Rate limits: every call retries transient errors (rate limit, server, connection) up to 4 more times, waiting 10/30/60/90 s. A shared `quick.Throttle` pauses the whole run and halves concurrency (down to 1) on each rate limit. Retries do not count against the call limit. Default concurrency is 4. The server terminal logs `[check]` lines (agent and error type only). The editor names the real cause instead of blaming the call limit.
+- Cost: extractor on low reasoning; Fact Checkers in batches of 25 with at most 3 searches each and shorter outputs; the Critic in one call without search on low reasoning, still blind and covering every claim. `agentic.agreement` gives confirmed only when the Fact Checker's search saw a source; Supported against false is disputed; the Critic never overrides. Estimated $0.15–0.22 for the ICW script, **not yet measured**. The editor shows the cost of each run ("about $X") from reported usage.
+- Two CLI tests that ran the default mode were pinned to `--mode legacy`; one had been reaching the blocked network.
+
 Agentic mode is the default in the editor ("Thorough · 3 agents"), the API and the CLI (`--mode agentic|quick|legacy`). Quick mode remains the cheaper option. The original pipeline is `legacy`, which the editor no longer offers.
 
 Offline:

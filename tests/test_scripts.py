@@ -132,7 +132,7 @@ class ScriptTests(TestCase):
         self.assertIn("Maize originated", report)
         with patch("main.run_script", return_value=run), patch("main.save_report") as save, \
                 patch("sys.stdin", StringIO(TEXT)), redirect_stdout(StringIO()):
-            self.assertEqual(main([]), 1)
+            self.assertEqual(main(["--mode", "legacy"]), 1)
             self.assertEqual(save.call_args.args[1], Path("research_report.incomplete.md"))
 
     def test_missing_and_duplicate_stage_ids(self):

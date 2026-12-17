@@ -1,4 +1,8 @@
 import asyncio
+import io
+from unittest.mock import patch
+
+import httpx2
 import json
 import unittest
 
@@ -17,6 +21,10 @@ QUOTES = ["The canal opened in 1829.", "It is 22 miles long.",
 
 def source(url=URL, stance="supports"):
     return dict(title="T", url=url, stance=stance, note="n")
+
+
+def _response(status):
+    return httpx2.Response(status, request=httpx2.Request("POST", "https://api.openai.com/v1/responses"))
 
 
 class Agents:
@@ -115,10 +123,59 @@ class AgenticTests(unittest.TestCase):
         out = run(runner)
         by = {f.quote: f for f in out.findings}
         self.assertEqual(by["The canal opened in 1829."].agreement, "disputed")
-        self.assertEqual(by["It is 22 miles long."].agreement, "resolved")
-        self.assertEqual(by["It is 22 miles long."].final_verdict, "Contradicted")
+        # The Critic works from memory, so it never overrides an unsure Fact Checker.
+        self.assertEqual(by["It is 22 miles long."].agreement, "unconfirmed")
+        self.assertEqual(by["It is 22 miles long."].final_verdict, "Insufficient evidence")
         self.assertEqual(by["The river is 2,000 miles long."].agreement, "disputed")
         self.assertIn("· Disputed", agentic.render_agentic(out, "r"))
+
+    def test_claims_are_numbered_by_position_when_parts_finish_out_of_order(self):
+        class SlowFirst(Agents):
+            async def __call__(self, agent, payload, max_turns):
+                if agent is agentic.extractor and "1829" in json.loads(payload)["script"]:
+                    await asyncio.sleep(0.05)
+                return await super().__call__(agent, payload, max_turns)
+        with patch.object(agentic, "SINGLE_CALL_CHARS", 10), patch.object(agentic, "PART_UNITS", 1):
+            out = run(SlowFirst())
+        self.assertGreater(len(out.parts), 1)
+        starts = [f.start for f in out.findings if f.start is not None]
+        self.assertGreater(len(starts), 1)
+        self.assertEqual(starts, sorted(starts))
+        self.assertEqual([f.id for f in out.findings], [f"C{i}" for i in range(1, len(out.findings) + 1)])
+
+    def test_a_claim_repeated_in_outline_and_script_is_checked_once(self):
+        text = ("Outline: The canal opened in 1829.\n\nScript:\n\nThe canal opened in 1829. "
+                "It is 22 miles long.\n")
+        runner = Agents(quotes=["The canal opened in 1829.", "The canal opened in 1829.", "It is 22 miles long."])
+        out = run(runner, text)
+        canal = [f for f in out.findings if f.quote == "The canal opened in 1829."]
+        self.assertEqual(len(canal), 1)
+        self.assertEqual(canal[0].start, text.rindex("The canal opened in 1829."))
+        checked = [i["quote"] for n, d in runner.calls if n == "Fact Checker" for i in d["claims"]]
+        self.assertEqual(checked.count("The canal opened in 1829."), 1)
+
+    def test_agreement_rule(self):
+        seen = [{"observed": True}]
+        rule = agentic.agreement
+        self.assertEqual(rule("Supported", seen, {"verdict": "Supported"}), "confirmed")
+        self.assertEqual(rule("Supported", [], {"verdict": "Supported"}), "unconfirmed")
+        self.assertEqual(rule("Contradicted", seen, {"verdict": "Misleading"}), "confirmed")
+        self.assertEqual(rule("Misleading", seen, {"verdict": "Supported"}), "disputed")
+        self.assertEqual(rule("Supported", seen, {"verdict": "Insufficient evidence"}), "sourced")
+        self.assertEqual(rule("Supported", [], {"verdict": "Insufficient evidence"}), "unconfirmed")
+        self.assertEqual(rule("Insufficient evidence", [], {"verdict": "Insufficient evidence"}), "confirmed")
+
+    def test_cost_settings_and_readout(self):
+        self.assertEqual(agentic.critic.tools, [])
+        self.assertEqual(agentic.critic.model_settings.reasoning.effort, "low")
+        self.assertEqual(agentic.extractor.model_settings.reasoning.effort, "low")
+        self.assertEqual(agentic.fact_checker.model_settings.extra_body, {"max_tool_calls": 2})
+        self.assertEqual(agentic.fact_checker.model_settings.reasoning.effort, "low")
+        usage = type("U", (), {"input_tokens": 10_000, "output_tokens": 2_000,
+                               "input_tokens_details": type("D", (), {"cached_tokens": 0})()})()
+        response = type("R", (), {"usage": usage, "output": [type("W", (), {"type": "web_search_call"})()]})()
+        cost = quick.call_cost(type("Res", (), {"raw_responses": [response]})(), "gpt-6.2-sol")
+        self.assertAlmostEqual(cost, 0.02 + 0.02 + 0.01)
 
     def test_batches_and_concurrency(self):
         agentic.CHECK_BATCH, agentic.CRITIC_BATCH = 1, 2
@@ -216,6 +273,36 @@ class AgenticTests(unittest.TestCase):
         f.second["sources"] = [{"title": "S", "url": URL, "stance": "contradicts", "note": "n", "observed": True}]
         resolved = quick_json(state, SCRIPT)["comments"][0]
         self.assertEqual((resolved["verdict"], resolved["explanation"]), ("Contradicted", "x"))
+
+    def test_rate_limits_are_waited_out_within_one_call(self):
+        import openai
+
+        class RateLimited(Agents):
+            failures = 2
+
+            async def __call__(self, agent, payload, max_turns):
+                if agent is agentic.fact_checker and self.failures:
+                    self.failures -= 1
+                    raise openai.RateLimitError("slow down", response=_response(429), body=None)
+                return await super().__call__(agent, payload, max_turns)
+
+        runner = RateLimited()
+        with patch.object(quick, "BACKOFF_SECONDS", (0, 0)), patch("sys.stderr", new=io.StringIO()) as err:
+            out = run(runner)
+        self.assertTrue(out.complete)
+        self.assertEqual(out.calls_used, 3)  # the waits cost no extra calls
+        self.assertIn("RateLimitError; retrying", err.getvalue())
+        self.assertNotIn("slow down", err.getvalue())
+
+    def test_a_persistent_failure_names_its_cause(self):
+        from webapp.serialize import quick_json
+        with patch.object(quick, "BACKOFF_SECONDS", (0, 0)), patch("sys.stderr", new=io.StringIO()):
+            out = run(Agents(fail={"Fact Checker"}))
+        self.assertFalse(out.complete)
+        self.assertEqual(out.problems, ["Fact Checker failed (RuntimeError)"])
+        self.assertEqual(quick_json(out, SCRIPT)["problems"], out.problems)
+        self.assertIn("rate limit", quick.plain_reason("Critic failed (RateLimitError)."))
+        self.assertEqual(quick.plain_reason("Call limit reached."), "the AI call limit ran out")
 
     def test_time_estimate(self):
         state = quick.QuickRun("A" * 9000, parts=quick.split_parts("A" * 9000, 10**9), started=0.0)

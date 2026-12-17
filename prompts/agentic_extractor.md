@@ -31,8 +31,15 @@ Rules:
 - Skip opinions, jokes, rhetorical questions, calls to action, production or
   editing notes ("TALK ABOUT…", "Title"), headings, the narrator's personal
   anecdotes and motivations, music or image credits, and bare links.
-- If the same fact appears more than once, list it once, at its first
-  occurrence.
+- If the document holds notes, an outline or a draft as well as the final
+  script, take each claim from the final script. If the same fact appears
+  more than once, list it once, quoting its final version (usually the
+  later one). Claims that appear only in the notes are still listed.
+- Skip the narrator's own speculation and interpretation: statements hedged
+  with "likely", "probably", "could be the reason", "I believe", and
+  judgments such as "the answer is boring". A general statement about
+  people's behaviour or attitudes is a claim only if it states a figure or a
+  checkable fact.
 - Do not invent claims the script does not make, and do not read "only" or
   "always" into a claim that does not say it.
 
