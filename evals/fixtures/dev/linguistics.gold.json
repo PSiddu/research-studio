@@ -1,0 +1,74 @@
+[
+  {
+    "unit": "U1",
+    "index": 1,
+    "verdict": "Supported",
+    "reference": "Cambridge, chapter 2 summary, language family.",
+    "sources": {
+      "https://www.cambridge.org/core/books/abs/new-cambridge-history-of-the-english-language/english-in-its-germanic-surrounding/02F5A94C1E6C53D0F5DD02A73E4146F0": "supports"
+    }
+  },
+  {
+    "unit": "U2",
+    "index": 1,
+    "verdict": "Supported",
+    "reference": "English Heritage, the Norman Conquest in 1066.",
+    "sources": {
+      "https://www.english-heritage.org.uk/learn/histories/1066-and-the-norman-conquest/": "supports"
+    }
+  },
+  {
+    "unit": "U7",
+    "index": 1,
+    "verdict": "Contradicted",
+    "reference": "Common Indic base.",
+    "sources": {
+      "https://www.urducouncil.nic.in/node/206": "contradicts"
+    }
+  },
+  {
+    "unit": "U7",
+    "index": 2,
+    "verdict": "Contradicted",
+    "reference": "The shared development contradicts independent origins.",
+    "sources": {
+      "https://www.urducouncil.nic.in/node/206": "contradicts"
+    }
+  },
+  {
+    "unit": "U8",
+    "index": 1,
+    "verdict": "Supported",
+    "reference": "Charter 16(1) names two languages.",
+    "sources": {
+      "https://justice.canada.ca/eng/csj-sjc/rfc-dlc/ccrf-ccdl/check/art16.html": "supports"
+    }
+  },
+  {
+    "unit": "U8",
+    "index": 2,
+    "verdict": "Supported",
+    "reference": "Charter 16(1) includes English.",
+    "sources": {
+      "https://justice.canada.ca/eng/csj-sjc/rfc-dlc/ccrf-ccdl/check/art16.html": "supports"
+    }
+  },
+  {
+    "unit": "U8",
+    "index": 3,
+    "verdict": "Supported",
+    "reference": "Charter 16(1) includes French.",
+    "sources": {
+      "https://justice.canada.ca/eng/csj-sjc/rfc-dlc/ccrf-ccdl/check/art16.html": "supports"
+    }
+  },
+  {
+    "unit": "U9",
+    "index": 1,
+    "verdict": "Contradicted",
+    "reference": "Official Languages Act 45.1(1)(c), New Brunswick.",
+    "sources": {
+      "https://laws-lois.justice.gc.ca/eng/acts/O-3.01/section-45.1.html": "contradicts"
+    }
+  }
+]

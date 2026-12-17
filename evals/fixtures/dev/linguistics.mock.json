@@ -1,0 +1,157 @@
+{
+  "decompose": {
+    "U1": [
+      "English is a Germanic language.",
+      "English has borrowed a significant amount of vocabulary from French."
+    ],
+    "U2": [
+      "The Norman Conquest of England took place in 1066.",
+      "The Norman Conquest of England had a lasting influence on the English language."
+    ],
+    "U3": [
+      "Mandarin Chinese is the most widely spoken native language in the world.",
+      "English has more total speakers than Mandarin Chinese when second-language speakers are included."
+    ],
+    "U4": [
+      "Spanish evolved from Latin.",
+      "Portuguese evolved from Latin.",
+      "Spanish and Portuguese speakers can always understand each other without prior exposure.",
+      "Because Spanish and Portuguese both evolved from Latin, their speakers can always understand each other without prior exposure."
+    ],
+    "U5": [
+      "Hangul is a Korean writing system.",
+      "Hangul was introduced in the 15th century.",
+      "Hangul was introduced under King Sejong."
+    ],
+    "U7": [
+      "Hindi and Urdu are completely unrelated languages.",
+      "Hindi and Urdu developed independently of one another."
+    ],
+    "U8": [
+      "Canada has two official languages at the federal level.",
+      "English is an official language at the federal level in Canada.",
+      "French is an official language at the federal level in Canada."
+    ],
+    "U9": [
+      "Quebec is the only Canadian province where French is an official language."
+    ],
+    "U10": [
+      "Learning a second language after the age of 18 is biologically impossible.",
+      "The brain permanently loses its ability to acquire new languages after the age of 18.",
+      "Learning a second language after the age of 18 is biologically impossible because the brain permanently loses its ability to acquire new languages."
+    ]
+  },
+  "links": {
+    "cam": "https://www.cambridge.org/core/books/abs/new-cambridge-history-of-the-english-language/english-in-its-germanic-surrounding/02F5A94C1E6C53D0F5DD02A73E4146F0",
+    "indo": "https://www.urducouncil.nic.in/node/206",
+    "act": "https://laws-lois.justice.gc.ca/eng/acts/O-3.01/section-45.1.html",
+    "charter": "https://justice.canada.ca/eng/csj-sjc/rfc-dlc/ccrf-ccdl/check/art16.html",
+    "norman": "https://www.english-heritage.org.uk/learn/histories/1066-and-the-norman-conquest/"
+  },
+  "observations": {
+    "C1": {
+      "verdict": "Supported",
+      "observed": [
+        "cam"
+      ],
+      "evidence": [
+        [
+          "cam",
+          "supports",
+          "Chapter 2 describes the Germanic classification of English."
+        ]
+      ]
+    },
+    "C3": {
+      "verdict": "Supported",
+      "observed": [
+        "norman"
+      ],
+      "evidence": [
+        [
+          "norman",
+          "supports",
+          "History of the 1066 conquest."
+        ]
+      ]
+    },
+    "C15": {
+      "verdict": "Contradicted",
+      "observed": [
+        "indo"
+      ],
+      "evidence": [
+        [
+          "indo",
+          "contradicts",
+          "Common development from an Indic base."
+        ]
+      ]
+    },
+    "C16": {
+      "verdict": "Contradicted",
+      "observed": [
+        "indo"
+      ],
+      "evidence": [
+        [
+          "indo",
+          "contradicts",
+          "Common development from an Indic base."
+        ]
+      ]
+    },
+    "C17": {
+      "verdict": "Supported",
+      "observed": [
+        "charter"
+      ],
+      "evidence": [
+        [
+          "charter",
+          "supports",
+          "Section 16(1) specifies English and French at the federal level."
+        ]
+      ]
+    },
+    "C18": {
+      "verdict": "Supported",
+      "observed": [
+        "charter"
+      ],
+      "evidence": [
+        [
+          "charter",
+          "supports",
+          "Section 16(1) specifies English and French at the federal level."
+        ]
+      ]
+    },
+    "C19": {
+      "verdict": "Supported",
+      "observed": [
+        "charter"
+      ],
+      "evidence": [
+        [
+          "charter",
+          "supports",
+          "Section 16(1) specifies English and French at the federal level."
+        ]
+      ]
+    },
+    "C20": {
+      "verdict": "Contradicted",
+      "observed": [
+        "act"
+      ],
+      "evidence": [
+        [
+          "act",
+          "contradicts",
+          "Section 45.1(1)(c) names another province."
+        ]
+      ]
+    }
+  }
+}

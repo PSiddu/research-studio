@@ -1,0 +1,28 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "editor",
+      "runtimeExecutable": ".venv/bin/python",
+      "runtimeArgs": [
+        "-m",
+        "webapp.server",
+        "--port",
+        "8765"
+      ],
+      "port": 8765
+    },
+    {
+      "name": "editor-demo",
+      "runtimeExecutable": ".venv/bin/python",
+      "runtimeArgs": [
+        "-m",
+        "webapp.server",
+        "--demo",
+        "--port",
+        "8765"
+      ],
+      "port": 8765
+    }
+  ]
+}

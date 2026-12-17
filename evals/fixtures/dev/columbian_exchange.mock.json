@@ -1,0 +1,85 @@
+{
+  "decompose": {
+    "U1": [],
+    "U2": [
+      "Columbus crossed the Atlantic in 1492.",
+      "Columbus reached the Caribbean."
+    ],
+    "U4": [
+      "The exchange moved plants across the Atlantic.",
+      "The exchange moved animals across the Atlantic."
+    ]
+  },
+  "links": {
+    "loc": "https://www.loc.gov/resource/pga.09266/",
+    "corn": "https://www.si.edu/newsdesk/releases/new-research-reveals-earliest-evidence-corn-new-world",
+    "andes": "https://cipotato.org/es/potato/potato-facts-and-figures/"
+  },
+  "observations": {
+    "C1": {
+      "verdict": "Supported",
+      "observed": [
+        "loc"
+      ],
+      "evidence": [
+        [
+          "loc",
+          "supports",
+          "Atlantic crossing and the year of landfall."
+        ]
+      ]
+    },
+    "C2": {
+      "verdict": "Supported",
+      "observed": [
+        "loc"
+      ],
+      "evidence": [
+        [
+          "loc",
+          "supports",
+          "Bahamas landfall."
+        ]
+      ]
+    },
+    "C6": {
+      "verdict": "Supported",
+      "observed": [
+        "corn"
+      ],
+      "evidence": [
+        [
+          "corn",
+          "supports",
+          "Evidence of early domestication in Mexico."
+        ]
+      ]
+    },
+    "C7": {
+      "verdict": "Supported",
+      "observed": [
+        "andes"
+      ],
+      "evidence": [
+        [
+          "andes",
+          "supports",
+          "Cultivation in the Andes."
+        ]
+      ]
+    },
+    "C13": {
+      "verdict": "Supported",
+      "observed": [
+        "corn"
+      ],
+      "evidence": [
+        [
+          "corn",
+          "supports",
+          "Evidence of early domestication in Mexico."
+        ]
+      ]
+    }
+  }
+}

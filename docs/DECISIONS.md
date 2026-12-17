@@ -1,0 +1,30 @@
+# Technical decisions
+
+| Decision | Rationale and evidence |
+| --- | --- |
+| Retain Python, Pydantic, Markdown prompts and the OpenAI Agents SDK | Python owns claim identity, provenance, execution limits and rendering. Existing roles support independent review without another orchestration framework. |
+| Freeze script wording and keep coverage separate from accuracy | Earlier runs silently omitted claims or reported high coverage with wrong verdicts. All expected claims remain in evaluation denominators. |
+| Treat observed URLs, source-linked summaries and verified quotations as separate facts | Previously observed and admitted URLs can still be irrelevant or incorrectly interpreted. The SDK annotation offsets refer to generated text. Verbatim source authentication remains open. |
+| Split search from structured interpretation | Combined search and JSON output produced malformed replies and URL reconstruction errors. Several historical two-phase runs had zero model behavior errors and complete coverage, with inconsistent factual accuracy. |
+| Use a passage ID alongside a source ID | Records the span selected by the model and allows Python to reject mismatched IDs. Independent offline tests exercise the production path with annotation and literal-source controls. |
+| Preserve conservative exclusivity and independent counterexample review | The relevant predicate in the Quebec fixture is having French as an official language. Additional official languages do not exclude a province. Evidence about the named subject alone does not establish exclusivity. Keep exact class, predicate and qualifier checks. |
+| Require a complete witness sentence for simple exclusivity | A prior fallback could promote negated or outside-class language. Binding a note to a source still allowed false witnesses until the guard checked the complete predicate, class and member. Valid paraphrases may remain unresolved. |
+| Avoid mandatory pipe-delimited search output as the sole handoff | Hosted search repeatedly returned useful cited prose despite neutral templates. Both selectors received no valid structured premises, and retries on unchanged notes could not repair that upstream gap. |
+| Complete empty catalogs locally after a validated search | A selector cannot choose evidence from an empty catalog. Record completion for coverage and keep the search outside citation grounding. A failed required search still leaves the claim incomplete. |
+| Schedule optional two-phase follow-up after first-pass reviews | The earlier batch loop could spend the remaining budget on an earlier claim before reaching later claims. Preserve an inconclusive reviewed result when the budget cannot start its follow-up. |
+| Compare models on the reviewed pipeline | Historical runs changed prompts and models between iterations. The controlled comparison uses the same application, fixture, scoring and application-call ceiling in both arms. |
+| Reserve comparison arms and request cost before dispatch | The earlier cost hook could be bypassed by the SDK's WebSocket transport and omitted Sol search input costs. The guarded path forces HTTP and Standard pricing, records a separate arm ticket, and prices the maximum admitted hosted search context. |
+| Web editor with a fourth, discussion-only role (user-approved 2026-12-17) | Authors want to question individual findings. The role cannot set verdicts; a re-check reruns the unchanged three-role pipeline, so evaluation results still describe the verdict path. |
+| Standard-library backend, Vite + React frontend | No new Python production dependencies. `HTTPServer.server_bind` is overridden because `socket.getfqdn` stalled startup on macOS. |
+| One long-lived asyncio loop for all web jobs and chats | The Agents SDK shares one HTTP client whose pooled connections bind to their creating loop; a loop per job failed on the second request (independent review reproduction). |
+| Re-check a whole paragraph, not a sentence | Extraction resolves references ("It was…") from nearby sentences in the same line; a lone sentence loses that context. |
+
+Supporting artifacts and test status are recorded in [evaluation results](EVALUATION_RESULTS.md).
+
+## Codex resource recommendations pending approval
+
+The handoff inspected project role files and selected user-level settings without changing them. The user-level configuration has `gpt-6.2-sol`, medium reasoning and the default service tier. The project has no `.codex/config.toml`. The architect and reviewer set high reasoning and omit a model. The developer omits both. Standard custom-agent inheritance fills unspecified settings from the parent when no spawn override or agent default applies. Historical research-studio logs also show GPT-6.3 Astra with low and high effort, so saved preferences are insufficient to identify each historical role's effective settings. No explicit concurrency cap or depth was found in the inspected configuration. [Codex subagent configuration](https://learn.chatgpt.com/docs/agent-configuration/subagents)
+
+Keep Sol at medium for the lead and inherit it for delegated implementation. Keep high available for architecture and correctness-critical review, with medium for bounded routine reviews. Keep the normal tier. Prefer top-level delegation with one active worker, or two only for required independent investigations. Send scoped files, expected output and the pinned findings. Avoid loading old traces or repeating full suite checks per role without a distinct verification purpose. If a configuration cap is wanted, validate the documented concurrency key against the installed client before applying it. Savings are unmeasured.
+
+The active skill on disk still describes an unconditional three-role loop for significant work and full verification on each cycle. The updated AGENTS.md favors single-agent routine work, targeted testing and reassessment after two failed attempts. Align the mode triggers and verification handoffs before relying on automatic delegation. Maintain one authoritative skill and keep role files focused on role-specific behavior.

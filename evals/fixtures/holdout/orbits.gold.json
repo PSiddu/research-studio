@@ -1,0 +1,20 @@
+[
+  {
+    "unit": "U1",
+    "index": 1,
+    "verdict": "Supported",
+    "reference": "NASA planetary order by solar distance.",
+    "sources": {
+      "https://science.nasa.gov/mercury/facts/": "supports"
+    }
+  },
+  {
+    "unit": "U2",
+    "index": 1,
+    "verdict": "Contradicted",
+    "reference": "NASA introduction gives the fourth orbit.",
+    "sources": {
+      "https://science.nasa.gov/mars/facts/": "contradicts"
+    }
+  }
+]

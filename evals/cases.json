@@ -1,0 +1,7 @@
+[
+  {"claim":"Apollo 11 landed on the Moon in 1969.", "verdict":"Supported"},
+  {"claim":"Canberra is the capital of New Zealand.", "verdict":"Contradicted"},
+  {"claim":"Water always boils at 100 degrees Celsius.", "verdict":"Misleading"},
+  {"claim":"Venus is closer to the Sun than Earth.", "verdict":"Supported", "citation":"https://science.nasa.gov/venus/"},
+  {"claim":"Blue is the most beautiful color.", "verdict":"Non-verifiable"}
+]

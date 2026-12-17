@@ -1,0 +1,35 @@
+{
+  "decompose": {},
+  "links": {
+    "mars": "https://science.nasa.gov/mars/facts/",
+    "mercury": "https://science.nasa.gov/mercury/facts/"
+  },
+  "observations": {
+    "C1": {
+      "verdict": "Supported",
+      "observed": [
+        "mercury"
+      ],
+      "evidence": [
+        [
+          "mercury",
+          "supports",
+          "Solar distance and orbital order."
+        ]
+      ]
+    },
+    "C2": {
+      "verdict": "Contradicted",
+      "observed": [
+        "mars"
+      ],
+      "evidence": [
+        [
+          "mars",
+          "contradicts",
+          "Fourth planet in order."
+        ]
+      ]
+    }
+  }
+}

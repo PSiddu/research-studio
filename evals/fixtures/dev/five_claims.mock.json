@@ -1,0 +1,55 @@
+{
+  "decompose": {},
+  "links": {
+    "related": "https://aqleem-a-sukhan.org/index.php/aqlm/article/view/25",
+    "official": "https://www.canada.ca/en/canadian-heritage/campaigns/month-francophonie/francophonie-canada.html",
+    "moon": "https://science.nasa.gov/moon/by-the-numbers/"
+  },
+  "observations": {
+    "C1": {
+      "verdict": "Supported"
+    },
+    "C2": {
+      "verdict": "Contradicted",
+      "observed": [
+        "related"
+      ],
+      "evidence": [
+        [
+          "related",
+          "contradicts",
+          "Shared linguistic roots."
+        ]
+      ]
+    },
+    "C3": {
+      "verdict": "Contradicted",
+      "review_observed": [
+        "official"
+      ],
+      "review": [
+        [
+          "official",
+          "supports",
+          "Another province is bilingual."
+        ]
+      ]
+    },
+    "C4": {
+      "verdict": "Supported"
+    },
+    "C5": {
+      "verdict": "Contradicted",
+      "observed": [
+        "moon"
+      ],
+      "evidence": [
+        [
+          "moon",
+          "contradicts",
+          "Relative lunar diameter."
+        ]
+      ]
+    }
+  }
+}

@@ -1,0 +1,73 @@
+{
+  "decompose": {},
+  "links": {
+    "cam": "https://www.cambridge.org/core/books/abs/new-cambridge-history-of-the-english-language/english-in-its-germanic-surrounding/02F5A94C1E6C53D0F5DD02A73E4146F0",
+    "indo": "https://www.urducouncil.nic.in/node/206",
+    "act": "https://laws-lois.justice.gc.ca/eng/acts/O-3.01/section-45.1.html",
+    "provinces": "https://www.canada.ca/en/canadian-heritage/corporate/publications/general-publications/equality-official-languages.html",
+    "territories": "https://publications.gc.ca/collections/collection_2025/bdp-lop/ym32-10/YM32-10-2011-66-2025-eng.pdf#page=9"
+  },
+  "observations": {
+    "C1": {
+      "verdict": "Supported",
+      "observed": [
+        "cam"
+      ],
+      "evidence": [
+        [
+          "cam",
+          "supports",
+          "Chapter 2 describes the Germanic classification of English."
+        ]
+      ]
+    },
+    "C2": {
+      "verdict": "Contradicted",
+      "observed": [
+        "indo"
+      ],
+      "evidence": [
+        [
+          "indo",
+          "supports",
+          "Hindi and Urdu share an Indic base."
+        ]
+      ]
+    },
+    "C3": {
+      "verdict": "Contradicted",
+      "observed": [
+        "provinces",
+        "territories"
+      ],
+      "evidence": [
+        [
+          "provinces",
+          "contradicts",
+          "New Brunswick recognizes both official languages."
+        ],
+        [
+          "territories",
+          "contradicts",
+          "The passage concerns official languages in the territories."
+        ]
+      ],
+      "review_observed": [
+        "act",
+        "territories"
+      ],
+      "review": [
+        [
+          "act",
+          "contradicts",
+          "Section 45.1(1)(c) names New Brunswick."
+        ],
+        [
+          "territories",
+          "contradicts",
+          "The passage concerns official languages in the territories."
+        ]
+      ]
+    }
+  }
+}

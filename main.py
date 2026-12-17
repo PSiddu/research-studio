@@ -1,0 +1,131 @@
+import argparse
+import asyncio
+import re
+import sys
+import zipfile
+from xml.etree import ElementTree
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from orchestrator import run_research
+from reporting import plain, render, render_script
+from scripts import MAX_AGENT_CALLS, receipt, run_script
+from validation import WorkflowError, validate_input
+
+
+def save_report(report, path):
+    with NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False) as temp:
+        pending = Path(temp.name)
+        try:
+            temp.write(report)
+            temp.close()
+            pending.replace(path)
+        finally:
+            pending.unlink(missing_ok=True)
+
+
+WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+MAX_DOCX_BYTES = 20_000_000
+
+
+def docx_text(path):
+    """Paragraph text of a Word document using only the standard library."""
+    with zipfile.ZipFile(path) as archive:
+        info = archive.getinfo("word/document.xml")
+        if info.file_size > MAX_DOCX_BYTES:
+            raise WorkflowError("Word document is too large.")
+        root = ElementTree.fromstring(archive.read(info))
+    paragraphs = []
+    for paragraph in root.iter(WORD + "p"):
+        parts = []
+        for node in paragraph.iter():
+            if node.tag == WORD + "t" and node.text:
+                parts.append(node.text)
+            elif node.tag == WORD + "tab":
+                parts.append("\t")
+            elif node.tag in (WORD + "br", WORD + "cr"):
+                parts.append("\n")
+        paragraphs.append("".join(parts))
+    return re.sub(r"\n{3,}", "\n\n", "\n\n".join(p for p in paragraphs if p.strip())) + "\n"
+
+
+def read_input(args, stdin):
+    if args.file:
+        for filename in ("research_report.md", "research_report.incomplete.md"):
+            if Path(filename).exists() and args.file.samefile(filename):
+                raise WorkflowError("Input conflicts with an output path. Choose a separate script file.")
+        if args.file.suffix.lower() == ".docx":
+            try:
+                return docx_text(args.file), True
+            except (KeyError, zipfile.BadZipFile, ElementTree.ParseError):
+                raise WorkflowError("Could not read the Word document. Save it as .docx, .txt or .md.") from None
+        if args.file.suffix.lower() not in (".txt", ".md", ".markdown"):
+            raise WorkflowError("Use a .docx, or a UTF-8 .txt or .md script.")
+        return args.file.read_bytes().decode("utf-8-sig"), True
+    if args.stdin or not stdin.isatty():
+        if stdin.isatty():
+            print("Paste your script, then press Ctrl-D on a new line.")
+        if hasattr(stdin, "buffer"):
+            return stdin.buffer.read().decode("utf-8-sig"), True
+        return stdin.read(), True
+    return input("What would you like to research or fact-check?\n> ").strip(), False
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Research a question or verify a full script.")
+    parser.add_argument("--call-limit", type=int, help=f"Script call ceiling (1 to {MAX_AGENT_CALLS})")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--file", type=Path, help="Word (.docx), UTF-8 text or Markdown script")
+    mode.add_argument("--stdin", action="store_true", help="Read a multiline script until EOF")
+    args = parser.parse_args(argv)
+    if args.call_limit is not None and not 1 <= args.call_limit <= MAX_AGENT_CALLS:
+        parser.error(f"--call-limit must be between 1 and {MAX_AGENT_CALLS}")
+    print("\n=== Research Studio ===\n")
+    try:
+        text, script_mode = read_input(args, sys.stdin)
+        validate_input(text)
+        if not text.strip():
+            raise WorkflowError("Please enter a question or nonempty script.")
+    except (OSError, UnicodeError, EOFError):
+        print("Could not read input. Check the file and UTF-8 encoding.")
+        return 1
+    except WorkflowError as exc:
+        print(exc)
+        return 1
+
+    received = receipt(text)
+    print(received, flush=True)
+    print("\nResearching...\n")
+    audit = []
+    complete = True
+    try:
+        if script_mode:
+            options = {} if args.call_limit is None else {"call_limit": args.call_limit}
+            def progress(used, limit, stage):
+                print(f"\r  agent call {used}/{limit} · {stage[:40]:<40}", end="", file=sys.stderr, flush=True)
+            if sys.stderr.isatty():
+                options["progress"] = progress
+            script = asyncio.run(run_script(text, **options))
+            if sys.stderr.isatty():
+                print(file=sys.stderr)
+            complete = script.complete
+            report = render_script(script, received)
+        else:
+            report = render(asyncio.run(run_research(text, audit=audit)))
+        path = Path("research_report.md" if complete else "research_report.incomplete.md")
+        save_report(report, path)
+    except WorkflowError as exc:
+        print(f"Report not saved. {exc}")
+        for call in audit:
+            print(call.stage, plain(call.status), len(call.urls or ()), "sources")
+        return 1
+    except OSError:
+        print("Unable to save report. Check write permissions and available space.")
+        return 1
+    print(report)
+    print(f"Report saved to {path}")
+    return 0 if complete else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

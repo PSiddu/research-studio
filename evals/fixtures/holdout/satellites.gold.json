@@ -1,0 +1,20 @@
+[
+  {
+    "unit": "U1",
+    "index": 1,
+    "verdict": "Supported",
+    "reference": "NASA Moons section names Phobos and Deimos.",
+    "sources": {
+      "https://science.nasa.gov/mars/facts/": "supports"
+    }
+  },
+  {
+    "unit": "U2",
+    "index": 1,
+    "verdict": "Contradicted",
+    "reference": "NASA Moons section distinguishes quasi-satellites.",
+    "sources": {
+      "https://science.nasa.gov/venus/venus-facts/": "contradicts"
+    }
+  }
+]

@@ -1,0 +1,96 @@
+# Project state
+
+Research Studio is a local Python research and fact-checking tool for YouTube scripts. It uses the OpenAI Agents SDK, Pydantic and Markdown prompts. Begin with [AGENTS.md](../AGENTS.md) and the tool-neutral [handoff](HANDOFF.md), then this file. Use [README](../README.md) for setup and read other documents as needed.
+
+## Current state
+
+The command line supports interactive research questions and full scripts from stdin or files. Script mode tracks original wording and claim IDs through extraction, checking, independent review and reporting. The current script path binds citation-associated passage IDs to the original search and labels the wording as unverified. Phase 1 passed independent offline review. See [architecture](ARCHITECTURE.md) for the evidence contract.
+
+Local research and selection resolve to `gpt-6.2-sol` with no explicit reasoning effort. The code fallback is `gpt-4.1-mini`. The guarded Sol arm requires medium reasoning. Application settings come from the environment and `.env`.
+
+Claude Code can load the equivalent development roles from `.claude/agents/`
+through `CLAUDE.md`. See [Claude handoff](CLAUDE_HANDOFF.md) for setup, source
+role mappings, verified artifacts, budget continuity and pending work. The
+conversion was checked statically; Claude CLI loading was unavailable here.
+
+## Verified results
+
+- Archived guarded mini had 3/5 reviewed and 2/5 correct in 20 calls. The fresh guarded mini then had 4/5 reviewed and 0/5 correct in 14. See [comparison history](EVALUATION_RESULTS.md#authorized-fresh-live-run).
+- Guarded live `five_claims` passed at 5/5 reviewed, 5/5 correct and 21/21 grounded rows in 19 calls. Quebec had a directly sourced full-scope counterexample and separate Critic admission on the Library of Parliament map, PDF page 24. Both unseen cases passed on the same frozen build at 4/4 correct and 10/10 grounded rows in 12 calls combined. See [live acceptance and limitations](EVALUATION_RESULTS.md#live-acceptance).
+- The independent reviewer found no blockers. The full offline suite ran 138 tests with one paid skip. The legacy development replay kept exact per-case parity, including 44/44 processed, 17/21 correct, 16/25 source grades and 21/21 grounded. Its known failures still cause exit 1. The simulated holdout passed at 4/4.
+
+## Calendar-script repair (2026-12-17) — live verified on development and fresh scripts
+
+The input was rebuilt as `.evals/calendar-script-reconstructed.md` (SHA-256 `bdc6fe9a…`). It matches every offset in the preserved report, which still hashes `24dda633…`. Expectations are kept outside application input: `.evals/calendar-script-expected.json` and `.evals/short-script-expected/*.json`.
+
+Fixes (`scripts.py`, `script_stages.py`, `script_phases.py`, prompts, `evals/replay.py`):
+1. Provably invalid objections to an exact whole-unit copy are rejected.
+2. Verbatim fallback. A unit the extractor finally classifies as a claim, but that fidelity disputes still leave unaccounted after the bounded retries, is checked as its exact sentence and labeled. Excluded: conditional or causal units, framing, pronoun-led units, chunk continuations, and final non-factual judgments that no valid omission objection overturned.
+3. A framing guard for imagine…, I think… and similar openings.
+4. Review-first scheduling.
+5. A targeted Critic selection retry when a "full" label conflicts with contradicting evidence.
+6. Prompt rules: the extractor stays truth-neutral; a compound with a false component is contradicted; negations are evaluated as written.
+7. The tape recorder no longer turns a refusal to record an unsafe URL into an application failure.
+
+Live results (ledger `b133f21d…`, gpt-4.1-mini, guarded):
+- Calendar, a development case: frozen-2 got 5/7 correct with U4 dropped; frozen-3 7/7; calendar-final 6/7, with U7 negation downgraded; iter3 7/7, with 10/10 units accounted every time from frozen-3 on.
+- Fresh scripts on build `a88dd218`: 18/19 units correct (11/12 claim units). The Kilimanjaro compound came out Insufficient.
+- Fresh scripts on the final build `47a204eb` (independently scored): places-food 4/4 units, negations 4/4 on the rerun (the first negations run hit the recorder defect), arctic-fuji 5/5 (hook excluded; the resolved reference keeps its content). The true-compound control rerun was 3/3 Supported, so no over-labeling.
+- Hooks and opinions were excluded in every run. No false claim was ever labeled Supported; all misses failed safe to Insufficient.
+
+166 offline tests pass with one paid skip, and dev replay parity holds (count deltas `{}`).
+
+Open issues:
+- The Kilimanjaro-type compound (superlative plus a false location) is still Insufficient on the dev rerun. The selector labels the evidence per component.
+- U2-style reference resolution sometimes drops specifics.
+- The verbatim fallback fires often on compounds, because the reviewer contests split wording, so checks get coarser and cost more calls.
+- Results vary between runs (U7 passed in 2 of 3 iterations).
+- Quotations remain unverified.
+
+## Phase 1 changes and limits
+
+Cycles 2 and 3 fixed false witnesses that misassigned predicates, changed qualifiers or repeated the original subject with a class decoration. Python now requires the complete scoped sentence for those exclusivity forms. Loose entity and class co-occurrence admitted false counterexamples. The exact sentence rule can leave valid paraphrases unresolved, and entity aliases beyond literal class decorations remain model-dependent. The source registry fails closed on conflicting same-line attribution and non-generic Markdown link labels. Titled links can reduce live citation yield. The search prompts still request inline citations, which can produce those titles.
+
+Synthetic SDK-shaped tests exercise two-phase selection, annotation offsets and admissions. Replays fail closed on request mismatch, malformed responses and exhaustion. Capture rejects percent-encoded credential URL parameters.
+
+## Resume here
+
+0. Next action: address the compound-polarity failure (consider deterministic splitting of "X, and it Y" compounds with independent review), then validate on new fresh scripts. Remaining fresh-ledger funds are recorded below.
+1. The append-only evaluation ledger uses a bounded HTTP Responses provider with per-request cost reservations. See [guard implementation](EVALUATION_RESULTS.md#guard-and-reservation-implementation).
+2. P0 translates native citation offsets only when the assembled final message matches the search notes. Later live diagnostics confirmed that provider hostname labels also needed a narrow exception for exact native URL annotation. Typed fixtures still reject ambiguous spans, lookalikes and conditional labels. Exact witness templates derive from the assertion. See [handoff results](EVALUATION_RESULTS.md#search-handoff-diagnostics).
+3. P1 defers optional follow-up until after first-pass reviews and protects later work from retries. A completed empty catalog may satisfy search processing with no evidence. Inconclusive completed follow-up is Insufficient evidence. Required processing that cannot finish remains Incomplete. This calendar run exposes the remaining first-pass scheduling gap.
+
+The prior task left uncommitted application, prompt, test and evaluation work in `script_phases.py`, `script_stages.py`, `sources.py`, `schemas.py`, `orchestrator.py`, `prompts/`, `evals/` and `tests/`. This checkout has no Git HEAD and the inspected project files are untracked. Preserve the workspace and its local ignored artifacts across sessions.
+
+## Web editor (2026-12-17) — verified offline only
+
+`python -m webapp.server` serves a Google Docs-style editor (React app in `web/`, built to `web/dist`). Claims become margin comments; each comment has its own chat with the user-approved Comment Discussion role (`webapp/chat.py`, `prompts/comment_chat.md`), which may search but never changes verdicts and can offer a paragraph re-check. `--demo` fabricates labeled results with no API calls. Results stream in: `run_script` gained an optional read-only `on_script` hook (the only pipeline change; benchmark parity unchanged), and the server snapshots the live run on every agent call. Claims appear as "Checking…" after extraction and fill in as preliminary verdicts until the check finishes. Build digest (`cat *.py prompts/*.md`) is now `a06ebc929d2652015…`. 189 Python tests pass (16 in `tests/test_webapp.py`, one paid skip), 10 frontend tests pass (`cd web && npm test`), dev benchmark parity holds. The independent review found a blocking defect, now fixed: per-job event loops would break the SDK's shared HTTP client after the first call, so all jobs and chats now run on one long-lived loop. Its other fixes cover discussion loss on re-check, wrong incomplete messages, CRLF files, chat poisoning, framing headers and the sentence cap. Exercised in a browser in demo mode only; no live check or chat has run through the web app yet. Known gap: typing a character that matches the start of a highlighted sentence, immediately before it, can falsely mark that comment outdated (single-region diff).
+
+## Long-script round (2026-12-17, user's Intracoastal Waterway script)
+
+Input: the "Actual Script" section of the user's .docx (1,510 words, 62 units), `.evals/icw/`. Pre-registered expectations are in `.evals/icw/icw-expected.json`. The device sandbox kills any process after 180 s, so the live run used 13 consecutive guarded segments split at paragraph breaks; on the user's Mac one CLI run works. An offline single-run simulation of all 62 units completed in 181 calls.
+
+Changes:
+- 400-call ceiling; the benchmark stays pinned at 96.
+- `.docx` input (stdlib only) and a TTY progress line.
+- Abbreviation-safe sentence splitting ("St. Lawrence" had split in two).
+- Unique wording ignores a wrong `occurrence` number. This was the real cause of compound splits being rejected and of the fallback overuse.
+- Repeated evidence rows are merged in reports.
+- Reference resolution carries over the referenced sentence's specifics.
+- minimum/maximum/at least/at most claims are universal-scoped.
+- Prompt rules: part-for-whole, no implied "only", and broader evidence supports a narrower stated case.
+
+Live results, independently reviewed (see EVALUATION_RESULTS):
+- Full script on build 66b55d18: 62/62 units accounted, 55/56 claims reviewed, 227 calls, all production notes and opinions excluded. Of 21 graded claims, 14 were correct, 4 were safe Insufficient misses and 3 were wrong. One wrong verdict marked false min-depth/width claims Supported (part-for-whole evidence).
+- After the scope fix, the min-depth claim was correctly Contradicted. Fresh scope-trap and broad/narrow scripts were 8/8.
+- Contradiction escalation (an unscoped Contradicted verdict needs independent Critic confirmation) turned all three re-tested false contradictions into Insufficient on segments 1 and 13.
+- Remaining errors:
+  - The marker-direction claim was Contradicted because the search model misread 33 CFR 62.49's "regardless of the aid's color" as "regardless of direction".
+  - An ambiguous "Which was envisioned…" referent was resolved to the wrong noun.
+  - Cape Cod's "taken over by the government in 1918" was judged Contradicted (defensibly Misleading).
+
+## Invocation and approval boundaries
+
+Fresh task ledger `b133f21d45114da9bc472c9ddb4eeba5`: the user authorized $6 cumulative on 2026-12-16 (see `authorization.md`). Across 15 guarded trials, ledger `b133f21d…` reserved $3.779100 (an upper bound; the actual invoice is unavailable) and is now retired. On 2026-12-17 the user added $4, for a task total of $10. Continuation ledger `bacedb605c024213b76c453da09591fd` was funded with the remaining $6.220900 (400 calls per run) and has reserved $5.760356, leaving $0.460544 (task total $9.539456 of $10). Historical ledgers (`59be2166…` and others) are unchanged. To rerun checks, use `PY=<python> bash .evals/run-live-validation.sh`; tags are single-use, so edit them first.
+
+Preserve the configured three script research roles, citation safeguards and approval boundaries. Major architecture, production dependencies, live spend, destructive operations, commits, pushes and deployment require approval as specified in AGENTS.md.

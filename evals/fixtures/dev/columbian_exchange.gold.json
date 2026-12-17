@@ -1,0 +1,47 @@
+[
+  {
+    "unit": "U2",
+    "index": 1,
+    "verdict": "Supported",
+    "reference": "Library of Congress catalog record, 1492 landfall in the Bahamas.",
+    "sources": {
+      "https://www.loc.gov/resource/pga.09266/": "supports"
+    }
+  },
+  {
+    "unit": "U2",
+    "index": 2,
+    "verdict": "Supported",
+    "reference": "Library of Congress catalog location and subjects.",
+    "sources": {
+      "https://www.loc.gov/resource/pga.09266/": "supports"
+    }
+  },
+  {
+    "unit": "U5",
+    "index": 1,
+    "verdict": "Supported",
+    "reference": "Smithsonian, domestication in Mexico.",
+    "sources": {
+      "https://www.si.edu/newsdesk/releases/new-research-reveals-earliest-evidence-corn-new-world": "supports"
+    }
+  },
+  {
+    "unit": "U6",
+    "index": 1,
+    "verdict": "Supported",
+    "reference": "International Potato Center, Andean origin.",
+    "sources": {
+      "https://cipotato.org/es/potato/potato-facts-and-figures/": "supports"
+    }
+  },
+  {
+    "unit": "U12",
+    "index": 1,
+    "verdict": "Supported",
+    "reference": "Repeated occurrence, same botanical evidence.",
+    "sources": {
+      "https://www.si.edu/newsdesk/releases/new-research-reveals-earliest-evidence-corn-new-world": "supports"
+    }
+  }
+]

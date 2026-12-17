@@ -1,0 +1,35 @@
+{
+  "decompose": {},
+  "links": {
+    "mars": "https://science.nasa.gov/mars/facts/",
+    "venus": "https://science.nasa.gov/venus/venus-facts/"
+  },
+  "observations": {
+    "C1": {
+      "verdict": "Supported",
+      "observed": [
+        "mars"
+      ],
+      "evidence": [
+        [
+          "mars",
+          "supports",
+          "Two named moons."
+        ]
+      ]
+    },
+    "C2": {
+      "verdict": "Contradicted",
+      "observed": [
+        "venus"
+      ],
+      "evidence": [
+        [
+          "venus",
+          "contradicts",
+          "No natural moon."
+        ]
+      ]
+    }
+  }
+}

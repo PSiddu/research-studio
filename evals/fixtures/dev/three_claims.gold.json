@@ -1,0 +1,31 @@
+[
+  {
+    "unit": "U1",
+    "index": 1,
+    "verdict": "Supported",
+    "reference": "Cambridge, chapter 2 summary. English belongs to the Germanic subgroup.",
+    "sources": {
+      "https://www.cambridge.org/core/books/abs/new-cambridge-history-of-the-english-language/english-in-its-germanic-surrounding/02F5A94C1E6C53D0F5DD02A73E4146F0": "supports"
+    }
+  },
+  {
+    "unit": "U2",
+    "index": 1,
+    "verdict": "Contradicted",
+    "reference": "National Council for Promotion of Urdu Language. A common Indo-Aryan base rules out complete unrelatedness.",
+    "sources": {
+      "https://www.urducouncil.nic.in/node/206": "contradicts"
+    }
+  },
+  {
+    "unit": "U3",
+    "index": 1,
+    "verdict": "Contradicted",
+    "reference": "Official Languages Act 45.1(1)(c) and Charter 16(2). New Brunswick is in scope. The passage about territories alone is context, even if the same document covers provinces elsewhere.",
+    "sources": {
+      "https://laws-lois.justice.gc.ca/eng/acts/O-3.01/section-45.1.html": "contradicts",
+      "https://publications.gc.ca/collections/collection_2025/bdp-lop/ym32-10/YM32-10-2011-66-2025-eng.pdf#page=9": "context",
+      "https://www.canada.ca/en/canadian-heritage/corporate/publications/general-publications/equality-official-languages.html": "contradicts"
+    }
+  }
+]
