@@ -52,7 +52,7 @@ class Agents:
                 return result(dict(claims=claims))
             rows = []
             for item in data["claims"]:
-                if agent is agentic.fact_checker:
+                if agent.name == "Fact Checker":
                     if item["quote"] in self.drop_check:
                         continue
                     verdict, url = self.checks.get(item["quote"], ("Supported", URL))
@@ -64,7 +64,7 @@ class Agents:
                     verdict, url = self.critic.get(item["quote"], ("Supported", URL))
                     rows.append(dict(id=item["id"], verdict=verdict, explanation="critic",
                                      sources=[source(url)]))
-            key = "results" if agent is agentic.fact_checker else "opinions"
+            key = "results" if agent.name == "Fact Checker" else "opinions"
             return result({key: rows}, search(urls=(URL, OTHER)))
         finally:
             self.active -= 1
@@ -154,16 +154,66 @@ class AgenticTests(unittest.TestCase):
         checked = [i["quote"] for n, d in runner.calls if n == "Fact Checker" for i in d["claims"]]
         self.assertEqual(checked.count("The canal opened in 1829."), 1)
 
+    def test_careful_mode_uses_medium_reasoning_for_fact_checkers_only(self):
+        self.assertEqual(agentic.careful_checker.model_settings.reasoning.effort, "medium")
+        self.assertEqual(agentic.careful_checker.model_settings.extra_body, {"max_tool_calls": 2})
+        seen = []
+
+        class Record(Agents):
+            async def __call__(self, agent, payload, max_turns):
+                seen.append((agent.name, agent.model_settings.reasoning.effort))
+                return await super().__call__(agent, payload, max_turns)
+        out = run(Record(), careful=True)
+        self.assertIn(("Fact Checker", "medium"), seen)
+        self.assertIn(("Critic", "low"), seen)
+        self.assertIn("three-agent check, careful", agentic.render_agentic(out, "r"))
+        self.assertTrue(out.complete)
+
     def test_agreement_rule(self):
-        seen = [{"observed": True}]
+        backs = [{"observed": True, "stance": "supports"}]
+        against = [{"observed": True, "stance": "contradicts"}]
         rule = agentic.agreement
-        self.assertEqual(rule("Supported", seen, {"verdict": "Supported"}), "confirmed")
-        self.assertEqual(rule("Supported", [], {"verdict": "Supported"}), "unconfirmed")
-        self.assertEqual(rule("Contradicted", seen, {"verdict": "Misleading"}), "confirmed")
-        self.assertEqual(rule("Misleading", seen, {"verdict": "Supported"}), "disputed")
-        self.assertEqual(rule("Supported", seen, {"verdict": "Insufficient evidence"}), "sourced")
+        self.assertEqual(rule("Supported", backs, {"verdict": "Supported"}), "confirmed")
+        self.assertEqual(rule("Supported", [], {"verdict": "Supported"}), "agreed")
+        # A source that contradicts the verdict does not confirm it.
+        self.assertEqual(rule("Supported", against, {"verdict": "Supported"}), "agreed")
+        self.assertEqual(rule("Contradicted", against, {"verdict": "Misleading"}), "confirmed")
+        self.assertEqual(rule("Misleading", against, {"verdict": "Supported"}), "disputed")
+        self.assertEqual(rule("Supported", backs, {"verdict": "Insufficient evidence"}), "sourced")
         self.assertEqual(rule("Supported", [], {"verdict": "Insufficient evidence"}), "unconfirmed")
         self.assertEqual(rule("Insufficient evidence", [], {"verdict": "Insufficient evidence"}), "confirmed")
+        self.assertIn("Both agents agree", quick.LABEL["agreed"])
+
+    def test_duplicates_keep_a_placed_claim_and_label_the_repeat(self):
+        text = "The canal opened in 1829.\n\nRecap: The canal opened in 1829.\n"
+        quote = "The canal opened in 1829."
+
+        class Paraphrase(Agents):  # an unplaced paraphrase listed first
+            async def __call__(self, agent, payload, max_turns):
+                if agent is agentic.extractor:
+                    return result(dict(claims=[dict(quote="The canal opened in eighteen twenty-nine.", claim=quote),
+                                               dict(quote=quote, claim=quote), dict(quote=quote, claim=quote)]))
+                return await super().__call__(agent, payload, max_turns)
+        out = run(Paraphrase(quotes=[quote]), text)
+        self.assertEqual(len(out.findings), 1)
+        self.assertEqual(out.findings[0].start, text.rindex(quote))
+        rows = {u.start: (kind, why) for u, kind, why in quick.uncovered_units(out)}
+        self.assertEqual(rows[0], ("repeat", "Same claim as C1, checked there."))
+        # A placed claim at offset 0 beats an unplaced copy.
+        out = run(Paraphrase(quotes=[quote]), quote + "\n")
+        self.assertEqual([f.start for f in out.findings], [0])
+
+    def test_an_empty_account_is_not_treated_as_a_rate_limit(self):
+        import openai
+
+        class Broke(Agents):
+            async def __call__(self, agent, payload, max_turns):
+                raise openai.RateLimitError("quota", response=_response(429),
+                                            body={"code": "insufficient_quota"})
+        with patch("sys.stderr", new=io.StringIO()) as err:
+            out = run(Broke())
+        self.assertNotIn("retrying", err.getvalue())
+        self.assertEqual(out.problems, ["your OpenAI account is out of credit or over its spending limit"])
 
     def test_cost_settings_and_readout(self):
         self.assertEqual(agentic.critic.tools, [])

@@ -16,6 +16,8 @@ reconciliation, the report) live in quick.py.
 """
 
 import asyncio
+from dataclasses import replace
+from openai.types.shared import Reasoning
 import os
 import re
 import time
@@ -77,6 +79,11 @@ extractor = strong_agent("Claim Extractor", "agentic_extractor.md", Extraction, 
 # Output caps: observed research batches wrote 2.6k-4.8k tokens, extraction 6.4k.
 fact_checker = strong_agent("Fact Checker", "agentic_checker.md", Checks, 16000,
                             max_searches=CHECK_SEARCHES, effort=CHECKER_EFFORT)
+# Careful mode (user toggle): the same Fact Checker with medium reasoning.
+# Measured once on the waterway script (icw-agentic-4): $0.27 vs $0.25, 204 s vs 122 s,
+# 15/4/2 vs 16/3/2 graded: no measurable accuracy gain.
+careful_checker = fact_checker.clone(model_settings=replace(
+    fact_checker.model_settings, reasoning=Reasoning(effort="medium")))
 critic = strong_agent("Critic", "agentic_critic.md", Opinions, 16000, search=False, effort="low")
 
 
@@ -85,20 +92,23 @@ def agreement(verdict, sources, second):
     does not search, so the evidence is the Fact Checker's: agreement counts as
     confirmation only when the Fact Checker's own search saw a cited source.
 
-    - Same verdict, or both judge the claim false: confirmed (unconfirmed without
-      an observed source; Insufficient/Non-verifiable agreement needs none).
+    - Same verdict, or both judge the claim false: confirmed when the Fact
+      Checker's search saw a source whose stance fits the verdict, otherwise
+      agreed (both from knowledge). Insufficient/Non-verifiable agreement is
+      confirmed without a source.
     - Supported against Contradicted/Misleading, either way round: disputed.
     - The Critic unsure but the Fact Checker's search saw a source: sourced (no
       doubt is cast on a sourced verdict just because memory cannot recall it).
     - Anything else (one side unsure): unconfirmed. The Fact Checker's verdict
       stands; a memory-only Critic never overrides it."""
     other = second["verdict"]
-    seen = any(s.get("observed") for s in sources)
+    fitting = {"Supported": ("supports",)}.get(verdict, ("contradicts", "qualifies"))
+    seen = any(s.get("observed") and s.get("stance") in fitting for s in sources)
     unsure = ("Insufficient evidence", "Non-verifiable")
     if other == verdict and verdict in unsure:
         return "confirmed"
     if other == verdict or (verdict in FALSEISH and other in FALSEISH):
-        return "confirmed" if seen else "unconfirmed"
+        return "confirmed" if seen else "agreed"
     if {verdict, other} & {"Supported"} and ({verdict, other} & FALSEISH):
         return "disputed"
     if other in unsure and verdict not in unsure and seen:
@@ -113,7 +123,8 @@ def settle(finding):
 
 
 async def run_agentic(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENCY,
-                      call_limit=DEFAULT_CALL_LIMIT, progress=None, on_update=None):
+                      call_limit=DEFAULT_CALL_LIMIT, progress=None, on_update=None,
+                      careful=False):
     """Check `text` with the three agents. progress(used, limit, stage) and
     on_update(run) are called on the event loop thread whenever state changes."""
     validate_input(text)
@@ -127,6 +138,7 @@ async def run_agentic(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENC
         raise WorkflowError(f"Choose a call limit between 1 and {MAX_CALL_LIMIT}.")
     run = QuickRun(text, call_limit=call_limit)
     run.mode = "agentic"
+    run.careful = careful
     run.stages = {"extracted": None}
     if len(text) <= SINGLE_CALL_CHARS:
         run.parts = split_parts(text, 10**9)
@@ -207,7 +219,8 @@ async def run_agentic(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENC
 
     async def check(batch, retry=True):
         try:
-            output, observed = await call(fact_checker, payload_for(batch), CHECK_TIMEOUT,
+            output, observed = await call(careful_checker if careful else fact_checker,
+                                          payload_for(batch), CHECK_TIMEOUT,
                                           "Researching claims")
             answers = {r.id: r for r in output.results}
         except WorkflowError as exc:
@@ -266,25 +279,32 @@ async def run_agentic(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENC
         run.stages["extracted"] = time.monotonic()
         # The same claim extracted twice (outline and final script, or two parts)
         # is checked once, at its last occurrence: usually the final script.
+        def key(f):
+            return " ".join(re.findall(r"\w+", f.claim.casefold()))
+
+        def rank(f):  # placed beats unplaced; then the later position wins
+            return (f.start is not None, f.start if f.start is not None else -1)
+
         latest = {}
         for f in run.findings:
-            key = " ".join(re.findall(r"\w+", f.claim.casefold()))
-            if key not in latest or (f.start or -1) > (latest[key].start or -1):
-                latest[key] = f
-        run.findings = [f for f in run.findings
-                        if latest[" ".join(re.findall(r"\w+", f.claim.casefold()))] is f]
+            if key(f) not in latest or rank(f) > rank(latest[key(f)]):
+                latest[key(f)] = f
+        dropped = [f for f in run.findings if latest[key(f)] is not f]
+        run.findings = [f for f in run.findings if latest[key(f)] is f]
         # Parts finish in any order: number claims by their place in the script.
         run.findings.sort(key=lambda f: (f.start if f.start is not None else run.parts[f.part].start,
                                          int(f.id[1:])))
         for number, finding in enumerate(run.findings, 1):
             finding.id = f"C{number}"
+        run.repeats = [(f.start, f.end, latest[key(f)]) for f in dropped if f.start is not None]
         findings = list(run.findings)
         checks = [findings[i:i + CHECK_BATCH] for i in range(0, len(findings), CHECK_BATCH)]
         reviews = [findings[i:i + CRITIC_BATCH] for i in range(0, len(findings), CRITIC_BATCH)]
-        # Reserve room for every check and one retry per check before any review,
-        # so a Critic call can never take the call a fact-check retry needs.
-        if run.calls_used + 2 * len(checks) + len(reviews) > run.call_limit:
-            room = max(0, run.call_limit - run.calls_used - 2 * len(checks))
+        # Every batch may need one retry. Reserve the checks and their retries
+        # first, then run only the reviews whose call and retry both fit, so a
+        # Critic retry can never take the call a fact-check retry needs.
+        if run.calls_used + 2 * len(checks) + 2 * len(reviews) > run.call_limit:
+            room = max(0, run.call_limit - run.calls_used - 2 * len(checks)) // 2
             for batch in reviews[room:]:
                 for f in batch:
                     f.agreement = "skipped"
@@ -358,4 +378,5 @@ def time_estimate(run, now=None, concurrency=DEFAULT_CONCURRENCY):
 
 
 def render_agentic(run, receipt):
-    return render_quick(run, receipt, mode="three-agent check")
+    label = "three-agent check, careful" if getattr(run, "careful", False) else "three-agent check"
+    return render_quick(run, receipt, mode=label)

@@ -108,7 +108,11 @@ async def invoke(agent, payload, audit, runner=Runner.run, *, observe=None, time
                     else "model_behavior")
         raise WorkflowError(f"{agent.name} failed (ModelBehaviorError) — {category}.") from None
     except Exception as exc:
-        raise WorkflowError(f"{agent.name} failed ({type(exc).__name__}).") from None
+        # OpenAI reports an exhausted account as a RateLimitError with this code;
+        # it is not transient, so name it differently.
+        kind = ("InsufficientQuota" if getattr(exc, "code", None) == "insufficient_quota"
+                else type(exc).__name__)
+        raise WorkflowError(f"{agent.name} failed ({kind}).") from None
 
 
 async def run_research(question, runner=Runner.run, audit=None):

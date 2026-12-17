@@ -292,3 +292,25 @@ Input: the user's 2,670-word script (outline, then "ACTUAL SCRIPT", then sources
   - The editor labels non-claims as "nothing to fact-check".
 - Estimate after the fixes, **not measured**: about $0.25 for this 2,670-word document and about $0.15 for a 1,500-word script.
 
+## Agentic mode live run (tag `icw-agentic-3`, +$0.75 guard headroom; user approved the test run), lead-scored
+
+This is the cost-reworked build: extractor and Critic on low reasoning, the Critic without search, Fact Checkers on low reasoning in batches of 25. The guard capped research calls at 1 search; production allows 2.
+- Run: complete, 48 claims, 4 calls, 122 s. Actual cost $0.251: extraction $0.042, Critic $0.036, two Fact Checker calls at $0.087 and $0.086.
+- Graded keys (21): 16 correct, 3 misses, 2 wrong-listed (both arguable).
+  - Misses: 4,800 km (Misleading, as in every mode); D&R 1830-34 (Misleading, because the compound's "1690s" part was judged to imply interest began then; disputed by the Critic); Great Loop record (Insufficient: the checker knew the record changed in Sept 2026 but hedged on the video date).
+  - Wrong-listed: Gallatin's "only 4 canals" (Contradicted, as in every mode); Cape Cod 1909-1916 (Contradicted because the canal links Cape Cod *Bay*, not Cape Cod, to Buzzards Bay).
+- Script errors: depth/width and speed limit were caught; the record was a safe miss. No false claim was marked Supported.
+- Agreement labels: 26 confirmed, 18 unconfirmed, 4 disputed. The unconfirmed ones were mostly cases where both agents agreed from memory, so the new `agreed` label was added.
+- Compared with other modes on the same script: quick mode in the editor scored 20/0/1 at about $0.25 and quick-2 scored 19/1/1 at $0.25 in 217 s. At equal cost the three-agent mode is faster but somewhat less accurate. `OPENAI_CHECKER_EFFORT=medium` is the accuracy lever, estimated at about $0.35.
+
+## Careful mode live run (tag `icw-agentic-4`, Fact Checker on medium reasoning), lead-scored
+
+- Run: complete, 47 claims, 4 calls, 204 s. Cost $0.273: extraction $0.041, Critic $0.035, Fact Checkers $0.107 + $0.090.
+- Graded keys (21): 15 correct, 4 misses, 2 wrong-listed (both arguable: Gallatin's four canals and Cape Cod "to Buzzards Bay", the same two as the low-reasoning run).
+- Misses:
+  - 4,800 km rated Misleading;
+  - the marker rule rated Misleading (the Critic disputed it), which counts for 2 keys;
+  - the Great Loop record rated Insufficient.
+- Compared with low reasoning (`icw-agentic-3`, 16/3/2, $0.251, 122 s): no measurable accuracy gain, and it took 67% longer. One run each, so the difference is within run-to-run variation.
+- Decision (user): low reasoning stays the default; careful is an editor toggle and the CLI `--careful` flag.
+

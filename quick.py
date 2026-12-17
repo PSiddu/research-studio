@@ -295,6 +295,8 @@ def plain_reason(reason):
         return "OpenAI returned server errors"
     if kind in ("APIConnectionError", "APITimeoutError"):
         return "the connection to OpenAI failed"
+    if kind == "InsufficientQuota":
+        return "your OpenAI account is out of credit or over its spending limit"
     if kind == "AuthenticationError":
         return "the OpenAI API key was rejected"
     if kind in ("BadRequestError", "NotFoundError", "PermissionDeniedError"):
@@ -382,7 +384,8 @@ class QuickRun:
     started: float = field(default_factory=time.monotonic)
     checked_at: float | None = None
     problems: list[str] = field(default_factory=list)  # plain-language reasons work did not finish
-    cost_usd: float = 0.0  # estimated from reported usage of finished calls
+    cost_usd: float = 0.0  # estimated from reported usage of finished calls (a lower bound)
+    repeats: list = field(default_factory=list)  # (start, end, kept Finding) of removed duplicates
 
     def note_problem(self, reason):
         text = plain_reason(reason)
@@ -608,7 +611,10 @@ def uncovered_units(run):
         if part is not None and part.index in run.failed_parts:
             rows.append((unit, "unaccounted", run.failed_parts[part.index]))
         elif not any(s < end and start < e for s, e in claimed):
-            if part is not None and part.index in unplaced_parts:
+            repeat = next((kept for s, e, kept in run.repeats if s < end and start < e), None)
+            if repeat is not None:
+                rows.append((unit, "repeat", f"Same claim as {repeat.id}, checked there."))
+            elif part is not None and part.index in unplaced_parts:
                 rows.append((unit, "unplaced", "A claim from this section could not be matched "
                              "to its exact wording; see the unplaced claims."))
             else:
@@ -619,6 +625,7 @@ def uncovered_units(run):
 LABEL = {"confirmed": "Confirmed by an independent check.",
          "disputed": "Independent checks disagree. Verify this claim yourself.",
          "unconfirmed": "An independent check could not confirm this verdict.",
+         "agreed": "Both agents agree, from their own knowledge; no source was checked.",
          "sourced": "Backed by a source the Fact Checker found; the Critic could not judge it from memory.",
          "resolved": "Only the independent check found evidence; treat as a single check.",
          "failed": "The independent check did not finish.",

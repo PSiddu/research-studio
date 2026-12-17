@@ -17,8 +17,8 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
 }
 
 export const health = () => request<Health>("/api/health");
-export const startCheck = (text: string, callLimit: number, mode: Mode) =>
-  request<Job>("/api/checks", { text, call_limit: callLimit, mode });
+export const startCheck = (text: string, callLimit: number, mode: Mode, careful = false) =>
+  request<Job>("/api/checks", { text, call_limit: callLimit, mode, careful: mode === "agentic" && careful });
 export const getJob = (id: string) => request<Job>(`/api/checks/${id}`);
 export const cancelJob = (id: string) => request<Job>(`/api/checks/${id}/cancel`, {});
 export const reportUrl = (id: string) => `/api/checks/${id}/report.md`;

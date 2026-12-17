@@ -44,6 +44,8 @@ export default function App() {
   useEffect(() => { saveDoc(doc); }, [doc]);
   useEffect(() => { saveJob(job); }, [job]);
   useEffect(() => { localStorage.setItem("research-studio:mode", mode); }, [mode]);
+  const [careful, setCareful] = useState(() => localStorage.getItem("research-studio:careful") === "1");
+  useEffect(() => { localStorage.setItem("research-studio:careful", careful ? "1" : "0"); }, [careful]);
   useEffect(() => {
     api.health().then((h) => { setServer(h); setLimits((l) => ({ quick: h.quick_default_calls ?? l.quick, agentic: h.agentic_default_calls ?? l.agentic })); })
       .catch((e: Error) => setError(e.message));
@@ -153,7 +155,7 @@ export default function App() {
     setError(null);
     if (!sent.trim()) return;
     try {
-      const started = await api.startCheck(sent, callLimit, mode);
+      const started = await api.startCheck(sent, callLimit, mode, careful);
       setProgress(started.progress);
       setEstimate(null);
       setJob({ id: started.id, kind, base, sent, target });
@@ -325,8 +327,14 @@ export default function App() {
                   <legend>Check mode</legend>
                   <label className="check">
                     <input type="radio" name="mode" checked={mode === "agentic"} onChange={() => setMode("agentic")} />
-                    <span><strong>Thorough · 3 agents</strong> · a Claim Extractor lists every claim, Fact Checkers research them in parallel, and an independent Critic re-checks every verdict without seeing it. About 4–6 minutes.</span>
+                    <span><strong>Thorough · 3 agents</strong> · a Claim Extractor lists every claim, Fact Checkers research them in parallel, and an independent Critic re-checks every verdict without seeing it. About 2–3 minutes, roughly $0.25 per 1,500 words.</span>
                   </label>
+                  {mode === "agentic" ? (
+                    <label className="check careful">
+                      <input type="checkbox" checked={careful} onChange={(e) => setCareful(e.target.checked)} />
+                      <span><strong>Careful checking</strong> · Fact Checkers reason more carefully (medium reasoning). Slower and slightly more costly; in testing it was not measurably more accurate.</span>
+                    </label>
+                  ) : null}
                   <label className="check">
                     <input type="radio" name="mode" checked={mode === "quick"} onChange={() => setMode("quick")} />
                     <span><strong>Quick</strong> · cheaper: {server?.strong_model ?? "strong model"} checks the whole script in one pass, then a blind second check re-examines every claim it marked false or misleading. A few minutes.</span>

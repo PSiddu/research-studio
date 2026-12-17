@@ -152,7 +152,7 @@ class App:
                 "mode_limits": {"agentic": agentic.MAX_CALL_LIMIT, "quick": quick.MAX_CALL_LIMIT,
                                 "legacy": MAX_AGENT_CALLS}}
 
-    def start(self, text, call_limit, mode="agentic"):
+    def start(self, text, call_limit, mode="agentic", careful=False):
         with self.lock:
             running = sum(job.status == "running" for job in self.jobs.values())
             if running >= MAX_RUNNING:
@@ -161,6 +161,7 @@ class App:
                 if old.status != "running":
                     del self.jobs[old.id]
             job = Job(uuid.uuid4().hex, text, call_limit, mode)
+            job.careful = bool(careful) and mode == "agentic"
             self.jobs[job.id] = job
             job.future = self.submit(self.execute(job))
         return job
@@ -180,7 +181,8 @@ class App:
                 job.result = quick_json(script, job.text)
             elif job.mode == "agentic":
                 script = await agentic.run_agentic(job.text, self.runner, call_limit=job.call_limit,
-                                                   progress=progress, on_update=started)
+                                                   progress=progress, on_update=started,
+                                                   careful=job.careful)
                 job.result = quick_json(script, job.text)
             else:
                 script = await run_script(job.text, self.runner, call_limit=job.call_limit,
@@ -368,7 +370,10 @@ def handler_for(app):
                         limit = runner.DEFAULT_CALL_LIMIT if limit is None else limit
                         if isinstance(limit, int) and limit > runner.MAX_CALL_LIMIT:
                             raise WorkflowError(f"This mode allows at most {runner.MAX_CALL_LIMIT} calls.")
-                    job = app.start(text, parse_limit(limit), mode)
+                    careful = data.get("careful", False)
+                    if not isinstance(careful, bool):
+                        raise WorkflowError("careful must be true or false.")
+                    job = app.start(text, parse_limit(limit), mode, careful)
                     return self.send_json(HTTPStatus.ACCEPTED, job.view())
                 match = re.fullmatch(r"/api/checks/([0-9a-f]{32})/cancel", path)
                 if match:

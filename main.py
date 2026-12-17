@@ -74,6 +74,8 @@ def read_input(args, stdin):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Research a question or verify a full script.")
     parser.add_argument("--call-limit", type=int, help=f"Script call ceiling (1 to {MAX_AGENT_CALLS})")
+    parser.add_argument("--careful", action="store_true",
+                        help="Agentic mode: Fact Checkers use medium reasoning (slower, slightly more cost)")
     parser.add_argument("--mode", choices=("agentic", "quick", "legacy"), default="agentic",
                         help="Script mode: agentic (three strong-model agents, default), quick "
                              "(one check call plus a second check) or legacy (original pipeline)")
@@ -121,7 +123,7 @@ def main(argv=None):
                 render_mode = quick.render_quick
             elif args.mode == "agentic":
                 import agentic
-                script = asyncio.run(agentic.run_agentic(text, **options))
+                script = asyncio.run(agentic.run_agentic(text, careful=args.careful, **options))
                 render_mode = agentic.render_agentic
             else:
                 script = asyncio.run(run_script(text, **options))

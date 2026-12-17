@@ -18,6 +18,7 @@ const KIND: Record<string, string> = {
   citation: "Citation",
   unaccounted: "Couldn't process",
   "no-claim": "No claim found",
+  repeat: "Repeated claim",
   unplaced: "Claim not matched",
 };
 
@@ -108,10 +109,12 @@ export function Summary({ doc, hidden, showResolved, onToggle, onShowResolved, o
  * only unprocessed or unmatched ones are. Say which is which. */
 function skippedLabel(skipped: { kind: string }[]): string {
   const failed = skipped.filter((s) => s.kind === "unaccounted" || s.kind === "unplaced").length;
-  const nothing = skipped.length - failed;
+  const repeats = skipped.filter((s) => s.kind === "repeat").length;
+  const nothing = skipped.length - failed - repeats;
   const plural = (n: number) => (n === 1 ? "" : "s");
   const parts = [];
   if (nothing) parts.push(`${nothing} sentence${plural(nothing)} with nothing to fact-check (notes, links, opinions, questions)`);
+  if (repeats) parts.push(`${repeats} repeat${plural(repeats)} of claims checked elsewhere`);
   if (failed) parts.push(`${failed} that couldn't be checked`);
   return parts.join(" and ");
 }

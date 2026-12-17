@@ -27,7 +27,7 @@ from evals.cost import estimate, reservation_microdollars
 
 MODEL = "gpt-6.2-sol"
 EFFORT = "medium"
-OUTPUT_LIMITS = {20000, 12000, 10000}  # quick check, second check and all three agents
+OUTPUT_LIMITS = {20000, 16000, 12000, 10000}  # quick check, second check and all three agents
 MAX_REQUEST_BYTES = 60_000
 MARGIN = 50_000  # microdollars: one extra search fee plus context beyond the bound.
 
@@ -46,7 +46,7 @@ def approve(request):
         raise ValueError("Request outside the authorized quick run")
     body = json.loads(request.content)
     tools = body.get("tools") or []
-    if (body.get("model") != MODEL or body.get("reasoning", {}).get("effort") != EFFORT
+    if (body.get("model") != MODEL or body.get("reasoning", {}).get("effort") not in (EFFORT, "low")
             or body.get("max_output_tokens") not in OUTPUT_LIMITS
             or body.get("store") is not False or body.get("service_tier") != "default"
             or body.get("stream")):
@@ -108,7 +108,7 @@ class Guard:
 
 
 async def guarded_quick(directory, limit, text, *, transport=None, concurrency=4, call_limit=12,
-                        progress=None, mode="quick"):
+                        progress=None, mode="quick", careful=False):
     from agents import OpenAIProvider, RunConfig, Runner
     from openai import AsyncOpenAI
     import quick
@@ -133,7 +133,8 @@ async def guarded_quick(directory, limit, text, *, transport=None, concurrency=4
         if mode == "agentic":
             import agentic
             run = await agentic.run_agentic(text, run_agent, concurrency=concurrency,
-                                            call_limit=call_limit, progress=progress)
+                                            call_limit=call_limit, progress=progress,
+                                            careful=careful)
         else:
             run = await quick.run_quick(text, run_agent, concurrency=concurrency,
                                         call_limit=call_limit, progress=progress)
@@ -147,6 +148,7 @@ def main(argv=None):
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--mode", choices=("quick", "agentic"), default="quick")
+    parser.add_argument("--careful", action="store_true")
     parser.add_argument("--call-limit", type=int, default=12)
     parser.add_argument("--concurrency", type=int, default=4)
     args = parser.parse_args(argv)
@@ -178,7 +180,7 @@ def main(argv=None):
         try:
             run, guard = asyncio.run(guarded_quick(
                 directory, grant["total_microdollars"], text, progress=progress, mode=args.mode,
-                call_limit=args.call_limit, concurrency=args.concurrency))
+                call_limit=args.call_limit, concurrency=args.concurrency, careful=args.careful))
         except Exception as exc:  # Type only; messages can echo request text.
             error = type(exc).__name__
         seconds = round(time.monotonic() - started, 1)
@@ -188,7 +190,8 @@ def main(argv=None):
             record.update(complete=run.complete, calls_used=run.calls_used, parts=len(run.parts),
                           failed_parts=run.failed_parts, settled=guard.settled,
                           findings=[asdict(f) for f in run.findings])
-            label = "three-agent check" if args.mode == "agentic" else "quick mode"
+            label = ("quick mode" if args.mode != "agentic"
+                     else "three-agent check, careful" if args.careful else "three-agent check")
             (out / "report.md").write_text(quick.render_quick(run, receipt(text), mode=label))
         (out / "run.json").write_text(json.dumps(record, indent=1, ensure_ascii=False))
     print(json.dumps({k: v for k, v in record.items() if k not in ("findings", "settled")}, indent=1))
