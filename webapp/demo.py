@@ -59,25 +59,25 @@ class DemoRunner:
                                            for u in data["units"]]))
         import agentic
         if agent is agentic.extractor:
-            from scripts import sentence_spans
-            claims = [dict(quote=line[a:b], claim=line[a:b])
-                      for line in data["script"].splitlines()
-                      for a, b in sentence_spans(line) if factual(line[a:b])]
+            import re
+            claims = [dict(sentences=[int(n)], clause=None, claim=body.strip())
+                      for n, body in re.findall(r"\[S(\d+)\] ([^\[]*)", data["script"])
+                      if factual(body.strip())]
             return outcome(dict(claims=claims))
-        if agent is agentic.fact_checker or agent is agentic.critic:
+        if agent in (agentic.fact_checker, agentic.careful_checker, agentic.critic):
             rows = []
             for item in data["claims"]:
-                salt = item["quote"].encode()[::-1] if agent is agentic.critic else item["quote"].encode()
+                salt = item["claim"].encode()[::-1] if agent is agentic.critic else item["claim"].encode()
                 label = VERDICTS[zlib.crc32(salt) % len(VERDICTS)]
                 row = dict(id=item["id"], verdict=label,
                            explanation=f"DEMO RESULT, not a real check. Simulated verdict: {label}.",
                            sources=[dict(title="Demo source (not real)", url=DEMO_URL,
                                          stance="context", note="Simulated note")])
-                if agent is agentic.fact_checker:
+                if agent is not agentic.critic:
                     row["correction"] = ("DEMO: a suggested rewording would appear here."
                                          if label in ("Contradicted", "Misleading") else None)
                 rows.append(row)
-            key = "results" if agent is agentic.fact_checker else "opinions"
+            key = "opinions" if agent is agentic.critic else "results"
             return outcome({key: rows}, searched=True)
         if agent.name == "Quick Checker":
             from scripts import sentence_spans

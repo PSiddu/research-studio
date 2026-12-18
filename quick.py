@@ -600,6 +600,68 @@ async def run_quick(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENCY,
     return run
 
 
+STOPWORDS = frozenset(
+    "the a an and or of to in on at for by with from as is are was were be been being it its "
+    "this that these those which who whom has have had not but into than then there their they "
+    "he she his her them also about over under more most some such very would could will".split())
+
+
+def words(text):
+    """Distinctive words and every number (1620s counts as 1620s)."""
+    return {w for w in re.findall(r"\w+", text.casefold())
+            if (len(w) > 3 or w[0].isdigit()) and w not in STOPWORDS}
+
+
+def overlap(claim, sentence):
+    """The share of the claim's distinctive words that the sentence contains."""
+    wanted = words(claim)
+    return len(wanted & words(sentence)) / len(wanted) if wanted else 0.0
+
+
+# A sentence repeating checked claims (an outline line, notes, a draft intro) is
+# labelled a repeat when:
+# - its text is identical to a checked claim's wording (questions included); or
+# - nearly all its distinctive words appear in the wording of one checked claim,
+#   or of two (6+ distinctive words) or three (6+ words and a stated number)
+#   claims, as when a note line packs several facts ("Work began in 1830 and
+#   was completed in 1834 (Envisioned in 1690s)"); every number it states must
+#   appear there too.
+# Never matched: questions that are not exact copies, all-caps production notes
+# ("TALK ABOUT MAJOR CITIES") and lines with fewer than 3 distinctive words.
+# Checked on the user's waterway and French documents (no false matches).
+REPEAT_OVERLAP = 0.75
+
+
+def _plain(text):
+    return " ".join(re.findall(r"\w+", text.casefold()))
+
+
+def repeat_of(sentence, findings):
+    """The checked findings (one to three) this sentence repeats, or []."""
+    placed = [f for f in findings if f.start is not None]
+    same = [f for f in placed if _plain(f.quote) == _plain(sentence)]
+    if same:
+        return same[:1]
+    own = words(sentence)
+    letters = re.sub(r"[^A-Za-z]", "", sentence)
+    if len(own) < 3 or sentence.rstrip().endswith("?") or (letters and letters.isupper()):
+        return []
+    numbers = {w for w in own if w[0].isdigit()}
+    scored = [(f, words(f.claim) | words(f.quote)) for f in placed]
+    ranked = sorted(scored, key=lambda item: len(own & item[1]), reverse=True)
+
+    def covers(group):
+        theirs = set().union(*(item[1] for item in group))
+        return numbers <= theirs and len(own & theirs) / len(own) >= REPEAT_OVERLAP
+    for size in (1, 2, 3):
+        if len(ranked) < size or (size > 1 and len(own) < 6) or (size == 3 and not numbers):
+            break
+        group = ranked[:size]
+        if all(own & item[1] for item in group) and covers(group):
+            return sorted((item[0] for item in group), key=lambda f: f.start)
+    return []
+
+
 def uncovered_units(run):
     """Sentences with no anchored claim, and sentences of parts that failed."""
     claimed = [(f.start, f.end) for f in run.findings if f.start is not None]
@@ -612,8 +674,11 @@ def uncovered_units(run):
             rows.append((unit, "unaccounted", run.failed_parts[part.index]))
         elif not any(s < end and start < e for s, e in claimed):
             repeat = next((kept for s, e, kept in run.repeats if s < end and start < e), None)
-            if repeat is not None:
-                rows.append((unit, "repeat", f"Same claim as {repeat.id}, checked there."))
+            repeated = [repeat] if repeat is not None else repeat_of(unit.text, run.findings)
+            if repeated:
+                ids = ", ".join(f.id for f in repeated[:-1]) + (" and " if len(repeated) > 1 else "") + repeated[-1].id
+                rows.append((unit, "repeat", f"Same claim{'s' if len(repeated) > 1 else ''} as {ids}, "
+                             f"checked there."))
             elif part is not None and part.index in unplaced_parts:
                 rows.append((unit, "unplaced", "A claim from this section could not be matched "
                              "to its exact wording; see the unplaced claims."))

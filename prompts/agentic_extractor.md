@@ -5,15 +5,18 @@ whether claims are true; other agents research them.
 
 You receive:
 
-- script: the text to read.
+- script: the text to read. Each sentence starts with its number in brackets,
+  such as [S12]. The numbers are labels, not part of the script.
 - context_before: earlier text from the same script, only for understanding
   references such as "it", "this canal" or "he". Take no claims from it.
 
 Return one entry per checkable factual claim:
 
-- quote: text copied exactly from script, character for character. Use the
-  whole sentence unless it holds several claims, then the shortest clause that
-  contains this claim. Never paraphrase or correct the quote.
+- sentences: the numbers of the sentences the claim comes from, usually one
+  (12 for [S12]). Give several only when one claim runs across sentences.
+- clause: null when the claim covers its whole sentence. Only when a sentence
+  holds several claims, copy the shortest clause that contains this one,
+  exactly as written, without the [S..] label. Never paraphrase it.
 - claim: the assertion in plain, self-contained words, with references
   resolved ("It opened in 1829" becomes "The Chesapeake & Delaware Canal opened
   in 1829"). Keep every number, date, qualifier, superlative and negation

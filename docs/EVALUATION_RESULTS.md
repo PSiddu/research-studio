@@ -314,3 +314,12 @@ This is the cost-reworked build: extractor and Critic on low reasoning, the Crit
 - Compared with low reasoning (`icw-agentic-3`, 16/3/2, $0.251, 122 s): no measurable accuracy gain, and it took 67% longer. One run each, so the difference is within run-to-run variation.
 - Decision (user): low reasoning stays the default; careful is an editor toggle and the CLI `--careful` flag.
 
+
+## Sentence-number anchoring live run (tag `icw-agentic-5`, +$0.25 guard headroom; user allowed one paid test), lead-scored
+
+Change tested: the Extractor names numbered sentences instead of copying quotes (Python checks each number against the claim), and the Fact Checkers and Critic receive the script once instead of per-claim quotes and excerpts. The user's rule: keep it only if it is not the same or worse.
+- $0.230 vs $0.251 for `icw-agentic-3` (−8%): Extractor output −34% (2,376 vs 3,618 tokens), Critic input −34% (5,555 vs 8,400). Fact Checker cost unchanged ($0.170 vs $0.173); search text dominates their input.
+- Extraction 28 s vs 41 s. App critical path estimated from per-call durations: 74 s vs 83 s. The guard serialized calls, so wall time is not comparable.
+- 16 correct / 4 misses / 1 wrong vs 16/3/2. Script errors flagged 3/3 vs 2/3. No false claim Supported. One run each.
+- Placement: all 47 sentence numbers the model gave were right; the safeguard wrongly moved one short sentence and was then fixed (0 of 95 placements across both runs moved after the fix). Details in the ledger's scores.md.
+- Kept.

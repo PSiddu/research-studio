@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import httpx2
 import json
+import re
 import unittest
 
 import agentic
@@ -47,21 +48,19 @@ class Agents:
             if agent.name in self.fail:
                 raise RuntimeError("boom")
             if agent is agentic.extractor:
-                claims = [dict(quote=q, claim=q) for q in self.quotes if q.split()[0] in data["script"]
-                          or q in data["script"]]
-                return result(dict(claims=claims))
+                return result(dict(claims=claims_for(data["script"], self.quotes)))
             rows = []
             for item in data["claims"]:
                 if agent.name == "Fact Checker":
-                    if item["quote"] in self.drop_check:
+                    if item["claim"] in self.drop_check:
                         continue
-                    verdict, url = self.checks.get(item["quote"], ("Supported", URL))
+                    verdict, url = self.checks.get(item["claim"], ("Supported", URL))
                     rows.append(dict(id=item["id"], verdict=verdict, explanation="checked",
                                      correction=None, sources=[source(url)]))
                 else:
-                    if item["quote"] in self.drop_review:
+                    if item["claim"] in self.drop_review:
                         continue
-                    verdict, url = self.critic.get(item["quote"], ("Supported", URL))
+                    verdict, url = self.critic.get(item["claim"], ("Supported", URL))
                     rows.append(dict(id=item["id"], verdict=verdict, explanation="critic",
                                      sources=[source(url)]))
             key = "results" if agent.name == "Fact Checker" else "opinions"
@@ -69,6 +68,25 @@ class Agents:
         finally:
             self.active -= 1
             self.timeline.append(("end", agent.name))
+
+
+def numbered_sentences(script):
+    """{number: sentence} from the [S<n>] labels the agents receive."""
+    return {int(n): body.strip() for n, body in re.findall(r"\[S(\d+)\] ([^\[]*)", script)}
+
+
+def claims_for(script, quotes):
+    """Fake extraction: name the sentence holding each quote (smart quotes folded)."""
+    fold = lambda t: t.replace("“", '"').replace("”", '"')
+    out, used = [], set()
+    for q in quotes:
+        for n, body in numbered_sentences(script).items():
+            if fold(q) in fold(body) and (n, q) not in used:
+                used.add((n, q))
+                clause = None if fold(q) == fold(body) else q
+                out.append(dict(sentences=[n], clause=clause, claim=q))
+                break
+    return out
 
 
 def run(runner, text=SCRIPT, **kw):
@@ -106,8 +124,9 @@ class AgenticTests(unittest.TestCase):
         runner = Agents(delay=0.05)
         run(runner)
         for name, data in runner.calls[1:]:
+            self.assertEqual(set(data), {"script", "claims"})
             for item in data["claims"]:
-                self.assertEqual(set(item), {"id", "claim", "quote", "context"})
+                self.assertEqual(set(item), {"id", "claim", "sentences"})
         # Both research roles start before either finishes.
         research = runner.timeline[2:]
         self.assertEqual([kind for kind, _ in research[:2]], ["start", "start"])
@@ -151,7 +170,7 @@ class AgenticTests(unittest.TestCase):
         canal = [f for f in out.findings if f.quote == "The canal opened in 1829."]
         self.assertEqual(len(canal), 1)
         self.assertEqual(canal[0].start, text.rindex("The canal opened in 1829."))
-        checked = [i["quote"] for n, d in runner.calls if n == "Fact Checker" for i in d["claims"]]
+        checked = [i["claim"] for n, d in runner.calls if n == "Fact Checker" for i in d["claims"]]
         self.assertEqual(checked.count("The canal opened in 1829."), 1)
 
     def test_careful_mode_uses_medium_reasoning_for_fact_checkers_only(self):
@@ -191,8 +210,11 @@ class AgenticTests(unittest.TestCase):
         class Paraphrase(Agents):  # an unplaced paraphrase listed first
             async def __call__(self, agent, payload, max_turns):
                 if agent is agentic.extractor:
-                    return result(dict(claims=[dict(quote="The canal opened in eighteen twenty-nine.", claim=quote),
-                                               dict(quote=quote, claim=quote), dict(quote=quote, claim=quote)]))
+                    script = json.loads(payload)["script"]
+                    named = numbered_sentences(script)
+                    return result(dict(claims=[dict(sentences=[], clause=None, claim=quote)]
+                                       + [dict(sentences=[n], clause=None if body == quote else quote,
+                                               claim=quote) for n, body in sorted(named.items())]))
                 return await super().__call__(agent, payload, max_turns)
         out = run(Paraphrase(quotes=[quote]), text)
         self.assertEqual(len(out.findings), 1)
@@ -202,6 +224,83 @@ class AgenticTests(unittest.TestCase):
         # A placed claim at offset 0 beats an unplaced copy.
         out = run(Paraphrase(quotes=[quote]), quote + "\n")
         self.assertEqual([f.start for f in out.findings], [0])
+
+    def test_named_sentences_are_trusted_and_missing_ones_matched(self):
+        class Numbers(Agents):
+            async def __call__(self, agent, payload, max_turns):
+                if agent is agentic.extractor:
+                    return result(dict(claims=[
+                        # A resolved reference on its sentence stays, despite weak overlap.
+                        dict(sentences=[2], clause=None, claim="The canal is 22 miles long."),
+                        # A named sentence is kept even when another shares more words.
+                        dict(sentences=[3], clause=None, claim="The canal on the river opened in 1829."),
+                        # No usable number: matched by wording when it clearly fits...
+                        dict(sentences=[99], clause=None, claim="The river is 2,000 miles long."),
+                        # ...and unplaced when nothing fits.
+                        dict(sentences=[], clause=None, claim="Penguins live in Antarctica.")]))
+                return await super().__call__(agent, payload, max_turns)
+        out = run(Numbers())
+        by = {f.claim: f for f in out.findings}
+        self.assertEqual(by["The canal is 22 miles long."].quote, "It is 22 miles long.")
+        self.assertEqual(by["The canal on the river opened in 1829."].quote, "I love boats.")
+        self.assertEqual(by["The river is 2,000 miles long."].start, SCRIPT.index("The river"))
+        self.assertIsNone(by["Penguins live in Antarctica."].start)
+        self.assertEqual(out.placement, {"named": 2, "moved": 1, "unplaced": 1})
+
+    def test_a_short_sentence_with_the_claims_names_is_not_moved(self):
+        text = ("Virginia to Chicago? No problem! Detroit to Miami? It is doable! "
+                "You could take a boat on the Great Loop route to Miami.\n")
+        claim = "It is possible to travel by boat from Detroit to Miami using the Great Loop route."
+
+        class Short(Agents):
+            async def __call__(self, agent, payload, max_turns):
+                if agent is agentic.extractor:
+                    return result(dict(claims=[dict(sentences=[3], clause=None, claim=claim)]))
+                return await super().__call__(agent, payload, max_turns)
+        out = run(Short(), text)
+        self.assertEqual(out.findings[0].quote, "Detroit to Miami?")
+        self.assertEqual(out.placement["moved"], 0)
+
+    def test_a_clause_narrows_the_highlight_and_is_sent_as_the_quote(self):
+        text = "The canal opened in 1829 and the river is 2,000 miles long.\n"
+        runner = Agents(quotes=["the river is 2,000 miles long."])
+        out = run(runner, text)
+        self.assertEqual(out.findings[0].start, text.index("the river"))
+        checked = [i for n, d in runner.calls if n == "Fact Checker" for i in d["claims"]]
+        self.assertEqual(checked[0]["quote"], "the river is 2,000 miles long.")
+        self.assertEqual(checked[0]["sentences"], [1])
+
+    def test_each_batch_sees_only_the_script_sections_of_its_claims(self):
+        agentic.CHECK_BATCH = 1
+        runner = Agents()
+        with patch.object(agentic, "SINGLE_CALL_CHARS", 10), patch.object(agentic, "PART_UNITS", 1):
+            out = run(runner)
+        self.assertGreater(len(out.parts), 1)
+        for name, data in runner.calls:
+            if name == "Fact Checker":
+                (item,) = data["claims"]
+                shown = numbered_sentences(data["script"])
+                self.assertTrue(set(item["sentences"]) <= set(shown))
+                self.assertLess(len(shown), 5)
+
+    def test_outline_lines_repeating_checked_claims_are_labelled_repeats(self):
+        def finding(cid, start, quote, claim):
+            return quick.Finding(cid, 0, start, start + len(quote), quote, claim, "Supported", "",
+                                 None, [], True)
+        found = [finding("C1", 100, "Work on this one began in 1830 and was completed in 1834",
+                         "Work on the Delaware and Raritan Canal began in 1830 and was completed in 1834."),
+                 finding("C2", 200, "with desire for such a canal going back to the 1690s",
+                         "Desire for a canal like the Delaware and Raritan Canal dates back to the 1690s."),
+                 finding("C3", 300, "Why do so many graduate without speaking French?",
+                         "Many graduates cannot speak French.")]
+        ids = lambda text: [f.id for f in quick.repeat_of(text, found)]
+        self.assertEqual(ids("Delaware and Raritan Canal - Work began in 1830 and was completed in 1834"), ["C1"])
+        self.assertEqual(ids("Delaware and Raritan Canal - work began in 1830, completed in 1834 "
+                             "(Envisioned in 1690s)"), ["C1", "C2"])
+        self.assertEqual(ids("Why do so many graduate without speaking French?"), ["C3"])  # exact copy
+        self.assertEqual(ids("Delaware and Raritan Canal - Work began in 1831 and was completed in 1834"), [])
+        self.assertEqual(ids("TALK ABOUT THE DELAWARE AND RARITAN CANAL WORK"), [])
+        self.assertEqual(ids("Talk about the canal"), [])
 
     def test_an_empty_account_is_not_treated_as_a_rate_limit(self):
         import openai

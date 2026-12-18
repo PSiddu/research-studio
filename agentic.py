@@ -2,8 +2,9 @@
 
 Approved by the user on 2026-12-17 to replace the old pipeline as thorough mode.
 
-1. Claim Extractor (no search) lists every factual claim with its exact quote.
-   Python anchors each quote in the script; unplaced quotes are kept.
+1. Claim Extractor (no search) lists every factual claim by the numbers of the
+   sentences it comes from. Python checks each number against the claim's
+   wording and anchors the sentence; unplaced claims are kept.
 2. Fact Checkers research the claims in groups of CHECK_BATCH, several at once,
    with web search.
 3. The Critic independently re-checks every claim in groups of CRITIC_BATCH. It
@@ -24,15 +25,15 @@ import time
 
 from agents import Runner
 
-from quick import (CONTEXT_CHARS, FALSEISH, Finding, Opinions, Placer, QuickRun, QuickSource,
-                   Throttle, call_cost, log_problem, mark_sources, observed_urls, patient_invoke,
-                   render_quick, strong_agent)
+from quick import (CONTEXT_CHARS, FALSEISH, Finding, Opinions, QuickRun, QuickSource,
+                   Throttle, anchor, call_cost, overlap, log_problem, mark_sources, observed_urls,
+                   patient_invoke, render_quick, strong_agent)
 from schemas import Record, Verdict
 from script_parts import split_parts
-from scripts import MAX_CHARACTERS
+from scripts import MAX_CHARACTERS, index_units
 from validation import WorkflowError, validate_input
 
-# The extractor writes about 65 output tokens per claim (plus reasoning), so scripts
+# The extractor writes about 50 output tokens per claim (plus reasoning), so scripts
 # are extracted in one call only up to SINGLE_CALL_CHARS (~90 claims).
 SINGLE_CALL_CHARS = 30_000  # ~120 claims at low reasoning fit the 20k output cap
 PART_UNITS = 100
@@ -53,7 +54,8 @@ MAX_CALL_LIMIT = 120
 
 
 class ExtractedClaim(Record):
-    quote: str
+    sentences: list[int]
+    clause: str | None
     claim: str
 
 
@@ -85,6 +87,47 @@ fact_checker = strong_agent("Fact Checker", "agentic_checker.md", Checks, 16000,
 careful_checker = fact_checker.clone(model_settings=replace(
     fact_checker.model_settings, reasoning=Reasoning(effort="medium")))
 critic = strong_agent("Critic", "agentic_critic.md", Opinions, 16000, search=False, effort="low")
+
+
+# ---- Sentence numbers ----
+# The script is shown to every agent once, with each sentence numbered ([S12]).
+# The Extractor names a claim's sentences instead of copying its wording, and the
+# checkers read the wording from the numbered script.
+
+def numbered(units, start, end):
+    """The sentences between offsets start and end, each prefixed [S<n>], one
+    paragraph per line as in the script."""
+    out, line = [], None
+    for number, unit in enumerate(units, 1):
+        if not start <= unit.start < end:
+            continue
+        if line is not None:
+            out.append("\n" if unit.line != line else " ")
+        out.append(f"[S{number}] {unit.text}")
+        line = unit.line
+    return "".join(out)
+
+
+# The Extractor's sentence numbers are trusted. An earlier check that "corrected"
+# numbers by word overlap misplaced 3 claims across 3 live runs (short sentences
+# and outline repeats share more words elsewhere), while the Extractor's own
+# numbers were right every time they could be checked. Python only falls back to
+# word matching when no usable number was given (missing or outside the part).
+FALLBACK_OVERLAP = 0.5   # a fallback sentence must share this much of the claim
+
+
+def choose_sentences(claim, named, candidates, units):
+    """Returns (sentence numbers, how): how is named, moved or unplaced."""
+    if named:
+        return named, "named"
+    best, best_score = None, 0.0
+    for n in candidates:
+        score = overlap(claim, units[n - 1].text)
+        if score > best_score:
+            best, best_score = n, score
+    if best is not None and best_score >= FALLBACK_OVERLAP:
+        return [best], "moved"
+    return [], "unplaced"
 
 
 def agreement(verdict, sources, second):
@@ -144,6 +187,10 @@ async def run_agentic(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENC
         run.parts = split_parts(text, 10**9)
     else:
         run.parts = split_parts(text, PART_UNITS, respect_dependencies=False)
+    units = index_units(text)
+    run.placement = {"named": 0, "moved": 0, "unplaced": 0}
+    where = {}  # id(finding) -> its sentence numbers
+    clause_only = set()  # id(finding) of claims that cover part of one sentence
     slots = asyncio.Semaphore(concurrency)
     throttle = Throttle(concurrency)  # slows the whole run on rate limits
 
@@ -179,9 +226,14 @@ async def run_agentic(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENC
                                           log_problem, throttle)
         return output, observed
 
+    def in_part(part):
+        end = part.start + max(len(part.text), 1)
+        return [n for n, unit in enumerate(units, 1) if part.start <= unit.start < end]
+
     async def extract(part):
         before = text[max(0, part.start - CONTEXT_CHARS):part.start]
-        payload = {"script": part.text, "context_before": before}
+        payload = {"script": numbered(units, part.start, part.start + max(len(part.text), 1)),
+                   "context_before": before}
         output, error = None, None
         for _ in range(2):  # One retry for transient or schema failures.
             try:
@@ -194,28 +246,45 @@ async def run_agentic(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENC
             run.note_problem(error)
             run.parts_done += 1
             return
-        placer = Placer(part.text)
+        candidates = in_part(part)
+        allowed = set(candidates)
         for item in output.claims:
-            span = placer.place(item.quote, item.claim)
+            named = sorted({n for n in item.sentences if n in allowed})
+            chosen, how = choose_sentences(item.claim, named, candidates, units)
+            run.placement[how] += 1
             start = end = None
-            if span is not None:
-                start, end = part.start + span[0], part.start + span[1]
-            run.findings.append(Finding(
-                f"C{len(run.findings) + 1}", part.index, start, end, item.quote, item.claim,
-                None, "Checking this claim…", None, [], True, agreement="pending"))
+            quote = item.claim
+            if chosen:
+                first, last = units[chosen[0] - 1], units[chosen[-1] - 1]
+                start, end = first.start, last.start + len(last.text)
+                quote = text[start:end]
+                if item.clause and len(chosen) == 1:  # Narrow to the clause when it is really there.
+                    span = anchor(quote, item.clause)
+                    if span is not None:
+                        start, end = start + span[0], start + span[1]
+                        quote = text[start:end]
+            finding = Finding(f"C{len(run.findings) + 1}", part.index, start, end, quote, item.claim,
+                              None, "Checking this claim…", None, [], True, agreement="pending")
+            where[id(finding)] = chosen
+            if start is not None and quote != " ".join(units[n - 1].text for n in chosen):
+                clause_only.add(id(finding))
+            run.findings.append(finding)
         run.parts_done += 1
 
-    def excerpt(finding):
-        if finding.start is None:
-            return ""  # Unplaced: the claim and quote are all the context there is.
-        begin = text.rfind("\n", 0, finding.start) + 1
-        stop = text.find("\n", finding.end)
-        stop = len(text) if stop == -1 else stop
-        return text[max(begin, finding.start - 800):min(stop, finding.end + 400)]
-
     def payload_for(batch):
-        return {"claims": [{"id": f.id, "claim": f.claim, "quote": f.quote, "context": excerpt(f)}
-                           for f in batch]}
+        """The script sections the batch's claims come from, once, with the claims
+        pointing at their sentences."""
+        shown = sorted({f.part for f in batch})
+        script = "\n\n".join(numbered(units, run.parts[p].start,
+                                       run.parts[p].start + max(len(run.parts[p].text), 1))
+                               for p in shown)
+        claims = []
+        for f in batch:
+            item = {"id": f.id, "claim": f.claim, "sentences": where.get(id(f), [])}
+            if id(f) in clause_only:
+                item["quote"] = f.quote
+            claims.append(item)
+        return {"script": script, "claims": claims}
 
     async def check(batch, retry=True):
         try:
@@ -320,6 +389,9 @@ async def run_agentic(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENC
                 work.append(review(reviews[index]))
         tasks = [asyncio.ensure_future(job) for job in work]
         await asyncio.gather(*tasks)
+        if run.placement["moved"] or run.placement["unplaced"]:
+            log_problem(f"Sentence numbers: {run.placement['moved']} missing and matched by wording, "
+                        f"{run.placement['unplaced']} unplaced, {run.placement['named']} as named")
     finally:
         # Never leave paid calls running after cancellation or failure.
         pending = [task for task in tasks if not task.done()]
@@ -340,7 +412,7 @@ async def run_agentic(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENC
 
 # Rough timings for gpt-6.2-sol at medium reasoning; corrected live as stages end.
 EXTRACT_BASE_SECONDS = 15
-EXTRACT_SECONDS_PER_CHAR = 0.003  # measured: 43 s for 9,024 characters (icw-agentic-2)
+EXTRACT_SECONDS_PER_CHAR = 0.0015  # measured: 28 s for 9,024 characters (icw-agentic-5)
 BATCH_BASE_SECONDS = 26  # measured: about 56 s per 10-claim batch (estimate; batches are now 25)
 BATCH_SECONDS_PER_CLAIM = 3
 CLAIMS_PER_CHAR = 1 / 185  # measured: 49 claims in 9,024 characters

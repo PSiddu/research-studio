@@ -8,7 +8,7 @@
 ![OpenAI Agents SDK](https://img.shields.io/badge/OpenAI_Agents_SDK-0.27-412991)
 ![Tests](https://img.shields.io/badge/tests-222_offline_%2B_9_frontend-brightgreen)
 
-> **About 2 minutes and about $0.25 for a 1,500-word script.** On a script with a pre-registered answer key, it caught the script's real errors and never marked a false claim as true.
+> **Under 2 minutes and about $0.23 for a 1,500-word script.** On a script with a pre-registered answer key, it caught the script's real errors and never marked a false claim as true.
 
 ---
 
@@ -27,7 +27,7 @@ Research Studio treats fact-checking as a **workflow with roles, evidence and ac
 ```mermaid
 flowchart LR
     S[Script] --> E["🧾 Claim Extractor<br/><i>lists every factual claim<br/>with its exact wording</i>"]
-    E --> P{{"Python<br/>anchors each quote to<br/>exact character offsets,<br/>removes duplicates"}}
+    E --> P{{"Python<br/>checks each sentence number,<br/>anchors exact offsets,<br/>removes duplicates"}}
     P --> F1["🔎 Fact Checker<br/>claims 1–25"]
     P --> F2["🔎 Fact Checker<br/>claims 26–50"]
     P --> C["⚖️ Critic<br/><i>blind: never sees<br/>the Fact Checkers' verdicts</i>"]
@@ -39,7 +39,7 @@ flowchart LR
 
 | Role | Job | Tools |
 |---|---|---|
-| **Claim Extractor** | Reads the whole script and lists every checkable claim, quoted word for word. Skips opinions, jokes, production notes and links. Stays *truth-neutral*: a false claim must still be extracted exactly as written. | None (structured output) |
+| **Claim Extractor** | Reads the whole script and lists every checkable claim and the numbered sentence it comes from. Skips opinions, jokes, production notes and links. Stays *truth-neutral*: a false claim must still be extracted exactly as written. | None (structured output) |
 | **Fact Checkers** | Research batches of claims **in parallel**. Each returns a verdict (*Supported / Contradicted / Misleading / Insufficient evidence / Non-verifiable*), a one-line explanation, a suggested correction and sources. | Web search |
 | **Critic** | Independently reviews **every** claim at the same time as the Fact Checkers, **without seeing their verdicts**, and is told to look for reasons a claim is wrong. | None (its own knowledge) |
 | **Comment Discussion** | Each margin comment has its own chat. It can search the web and offer to re-check a paragraph, but **cannot change a verdict**. | Web search |
@@ -55,7 +55,7 @@ One prompt asked to find every claim *and* research it *and* judge it tends to s
 - each role has its own short, testable instructions (see [`prompts/`](prompts/)).
 
 **2. Independent verification, like a newsroom.**
-The Critic is *blind*: its input contains only the claim, the quote and the surrounding text, never the Fact Checker's conclusion. Because it can't anchor on the first answer, a disagreement actually means something:
+The Critic is *blind*: its input contains only the script and the claims, never the Fact Checker's conclusion. Because it can't anchor on the first answer, a disagreement actually means something:
 - when the two agree and the Fact Checker's own search found a supporting source, the claim is shown as **confirmed**;
 - when one calls a claim true and the other calls it false, the editor shows **"Checks disagree"** and asks you to look, instead of quietly picking one.
 
@@ -74,12 +74,13 @@ If something fails, the claim is marked *Not finished* with the actual cause (fo
 ## Engineering highlights
 
 - **Source provenance checks.** Models sometimes invent sources. Python compares every cited URL with the search results the model *actually received* in that same call and labels any other source "unverified". Agreement counts as "confirmed" only when a source that genuinely supports the verdict was observed.
-- **Exact quote anchoring.** Each claim's quote is matched to exact character offsets in your script. Curly quotes, dashes and case differences are folded, and repeated sentences are handled correctly. That's why comments highlight the right sentence, and why a claim whose quote can't be found is shown as "unplaced" rather than attached to the wrong text.
+- **Sentence-number anchoring, checked by code.** Every agent sees the script once, with numbered sentences. The Extractor names a claim's sentence instead of copying it out, which cut its output by a third and extraction time from 41 s to 28 s. Python validates every number against the script and falls back to matching the claim's wording only when a number is missing; an earlier "auto-correct" step was removed after live runs showed it misplaced claims the Extractor had placed correctly. Outline and note lines that restate a checked claim are labelled "Same claim as Cn" instead of looking unchecked.
 - **Graceful rate limiting.** A shared throttle pauses the whole run and halves its concurrency when OpenAI returns a rate limit, then retries with jittered backoff. Throttled requests aren't billed, and an empty account is reported immediately rather than retried.
-- **Cost engineering.** The cost per script went from **$0.66 to $0.25** while every claim stayed covered:
+- **Cost engineering.** The cost per script went from **$0.66 to $0.23** while every claim stayed covered:
   - lower reasoning effort where it doesn't affect accuracy;
   - larger batches, capped searches and shorter structured outputs;
-  - duplicate claims checked only once.
+  - duplicate claims checked only once;
+  - the script sent once with numbered sentences, instead of copied quotes and overlapping excerpts.
 
   Every call's token usage is turned into a live cost readout in the editor.
 - **Live streaming UI.** Claims appear as *Checking…* comments right after extraction and fill in as verdicts arrive. A progress bar estimates time left from measured timings, so it never shows 100% early.
@@ -98,7 +99,7 @@ These were measured on a 1,500-word script about the Intracoastal Waterway, scor
 | Version | Graded claims correct | Time | Notes |
 |---|---|---|---|
 | v1: sentence-by-sentence pipeline on a small model | 14 / 21 (3 wrong) | 20+ min | ~230 sequential calls |
-| **Current: three agents (default)** | **16 / 21**, no false claim marked true | **~2 min** | **4 calls, $0.25** |
+| **Current: three agents (default)** | **16 / 21** (1 arguable wrong), no false claim marked true | **~1.5 min** (est.) | **4 calls, $0.23** |
 | Quick mode (one strong-model pass + blind second check) | 19–20 / 21 | ~3.5 min | about $0.25 |
 
 The three-agent mode's misses lean *cautious*: it rates a claim "Misleading" or "Insufficient evidence" rather than approving something false. Full write-ups are in [`docs/EVALUATION_RESULTS.md`](docs/EVALUATION_RESULTS.md).
@@ -162,7 +163,7 @@ Or use the command line, which writes a Markdown report:
 
 ```
 agentic.py          Three-agent orchestration: extraction, parallel research, blind review
-quick.py            Shared building blocks: agents, quote anchoring, throttle, cost, reports
+quick.py            Shared building blocks: agents, anchoring, throttle, cost, reports
 orchestrator.py     Agent invocation with timeouts and sanitized errors
 prompts/            One Markdown instruction file per agent role
 webapp/             Local HTTP API, job runner, streaming snapshots, comment chat
