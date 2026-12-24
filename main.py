@@ -28,15 +28,17 @@ WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 MAX_DOCX_BYTES = 20_000_000
 
 
-def docx_text(path):
-    """Paragraph text of a Word document using only the standard library."""
+def docx_text(path, structured=False):
+    """Paragraph text of a Word document using only the standard library.
+    structured keeps what reference documents need: headings start with # and
+    each table row is one line of cells separated by |."""
     with zipfile.ZipFile(path) as archive:
         info = archive.getinfo("word/document.xml")
         if info.file_size > MAX_DOCX_BYTES:
             raise WorkflowError("Word document is too large.")
         root = ElementTree.fromstring(archive.read(info))
-    paragraphs = []
-    for paragraph in root.iter(WORD + "p"):
+
+    def text_of(paragraph):
         parts = []
         for node in paragraph.iter():
             if node.tag == WORD + "t" and node.text:
@@ -45,7 +47,23 @@ def docx_text(path):
                 parts.append("\t")
             elif node.tag in (WORD + "br", WORD + "cr"):
                 parts.append("\n")
-        paragraphs.append("".join(parts))
+        return "".join(parts)
+
+    def blocks(parent):
+        for node in parent:
+            if node.tag == WORD + "p":
+                style = node.find(f"{WORD}pPr/{WORD}pStyle")
+                heading = style is not None and re.match("(?i)heading|title", style.get(WORD + "val", ""))
+                text = text_of(node)
+                yield f"# {' '.join(text.split())}" if heading and text.strip() else text
+            elif node.tag == WORD + "tbl":
+                yield "\n".join(" | ".join(
+                    " ".join(" ".join(text_of(p) for p in cell.iter(WORD + "p")).split())
+                    for cell in row.iter(WORD + "tc")) for row in node.iter(WORD + "tr"))
+            else:
+                yield from blocks(node)
+
+    paragraphs = blocks(root) if structured else map(text_of, root.iter(WORD + "p"))
     return re.sub(r"\n{3,}", "\n\n", "\n\n".join(p for p in paragraphs if p.strip())) + "\n"
 
 
@@ -134,6 +152,8 @@ def main(argv=None):
                     from library import Library, load_paths
                     from quick import log_problem
                     options["library"] = Library(load_paths(args.docs), log=log_problem)
+                    for note in options["library"].notes:
+                        print(f"Note: {note}.")
                 script = asyncio.run(agentic.run_agentic(text, careful=args.careful, **options))
                 render_mode = agentic.render_agentic
             else:

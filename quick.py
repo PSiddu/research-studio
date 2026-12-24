@@ -730,9 +730,13 @@ def render_quick(run, receipt, mode="quick mode"):
              "Source notes are model summaries, not verified quotations.", ""]
     documents = getattr(run, "documents", None)
     if documents:
+        searched = ("not searched, because no claims were found" if documents["method"] == "not searched"
+                    else f"searched by {documents['method']}")
         lines[-1:] = ["Passages from your documents are quoted word for word, with spacing simplified.", "",
                       f"**Your documents** — {', '.join(documents['names'])} "
-                      f"(searched by {documents['method']}; {documents['used']} passage{'' if documents['used'] == 1 else 's'} used)", ""]
+                      f"({searched}; {documents['used']} passage{'' if documents['used'] == 1 else 's'} used)", ""]
+        if documents.get("warning"):
+            lines += [f"**Note** — {documents['warning']}", ""]
     for f in run.findings:
         verdict = ("Disputed" if f.agreement == "disputed"
                    else f.final_verdict or "Not checked")

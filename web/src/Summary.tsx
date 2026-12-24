@@ -101,6 +101,11 @@ export function Summary({ doc, hidden, showResolved, onToggle, onShowResolved, o
           {doc.lastCheck.complete ? "" : " · some claims unfinished"}
         </p>
       ) : null}
+      {doc.lastCheck?.documents ? (
+        <p className="muted small">
+          Your documents: {doc.lastCheck.documents.used} passage{doc.lastCheck.documents.used === 1 ? "" : "s"} used
+        </p>
+      ) : null}
     </nav>
   );
 }

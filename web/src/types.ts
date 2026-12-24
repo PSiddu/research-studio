@@ -21,6 +21,16 @@ export interface ReferenceDocument {
   id: string;
   name: string;
   passages: number;
+  /** Something the author should know, such as unreadable pages. */
+  note?: string | null;
+}
+
+/** How a check used the reference documents. */
+export interface DocumentUse {
+  names: string[];
+  method: string;
+  used: number;
+  warning?: string | null;
 }
 
 export interface Review {
@@ -71,6 +81,7 @@ export interface CheckResult {
   parts?: number;
   parts_done?: number;
   unplaced?: Unplaced[];
+  documents?: DocumentUse | null;
 }
 
 export type Mode = "agentic" | "quick";
@@ -137,7 +148,7 @@ export interface Doc {
   comments: DocComment[];
   skipped: Skip[];
   unplaced?: Unplaced[];
-  lastCheck: { complete: boolean; calls_used: number; call_limit: number; cost_usd?: number; jobId: string; at: string } | null;
+  lastCheck: { complete: boolean; calls_used: number; call_limit: number; cost_usd?: number; documents?: DocumentUse | null; jobId: string; at: string } | null;
 }
 
 export interface ActiveJob {

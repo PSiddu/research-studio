@@ -65,3 +65,4 @@ The active skill on disk still describes an unconditional three-role loop for si
 - The Critic does not see documents: it stays blind, and a shared wrong document cannot sway both reviewers.
 - MCP tools take text, not file paths, so a client cannot be steered into reading other local files. The session check limit bounds spending.
 - The Extractor keeps skipping the narrator's personal anecdotes when documents are attached (user, after the live test skipped two such claims).
+- Lesson: the first live test used a notes file so small that weak retrieval still passed. Test retrieval on a labelled set hidden among unrelated passages, with a held-out set, before calling it working.

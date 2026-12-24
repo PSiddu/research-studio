@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import * as api from "./api.ts";
 import type { ReferenceDocument } from "./types.ts";
 
+const MAX_FILE_MB = 20; // The server's limit; larger uploads would just be cut off.
+
 interface Props {
   open: boolean;
   onToggle: () => void;
@@ -24,6 +26,7 @@ export function References({ open, onToggle, locked, quick, onError }: Props) {
     const problems: string[] = [];
     for (const file of files) {
       try {
+        if (file.size > MAX_FILE_MB * 1_000_000) throw new Error(`The file is larger than ${MAX_FILE_MB} MB.`);
         setDocuments(await api.attachDocument(file));
       } catch (e) {
         problems.push(`${file.name}: ${(e as Error).message}`);
@@ -57,6 +60,7 @@ export function References({ open, onToggle, locked, quick, onError }: Props) {
                   <span className="name" title={d.name}>{d.name}</span>
                   <span className="muted">{d.passages} passage{d.passages === 1 ? "" : "s"}</span>
                   <button className="icon" disabled={locked} aria-label={`Remove ${d.name}`} onClick={() => remove(d.id)}>×</button>
+                  {d.note ? <span className="doc-warning">⚠ {d.note}.</span> : null}
                 </li>
               ))}
             </ul>

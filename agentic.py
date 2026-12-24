@@ -229,7 +229,7 @@ async def run_agentic(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENC
     run.careful = careful
     run.stages = {"extracted": None}
     run.documents = None if library is None else {
-        "names": list(library.names), "method": library.method, "used": 0}
+        "names": list(library.names), "method": library.method, "used": 0, "warning": library.warning}
     related = {}  # id(finding) -> its closest document passages
     spent_before = 0.0 if library is None else library.cost_usd
     if len(text) <= SINGLE_CALL_CHARS:
@@ -433,7 +433,7 @@ async def run_agentic(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENC
             changed("Searching your documents")
             for f, passages in zip(findings, await library.search([f.claim for f in findings])):
                 related[id(f)] = passages
-            run.documents["method"] = library.method
+            run.documents.update(method=library.method, warning=library.warning)
             run.cost_usd += library.cost_usd - spent_before
         checks = [findings[i:i + CHECK_BATCH] for i in range(0, len(findings), CHECK_BATCH)]
         reviews = [findings[i:i + CRITIC_BATCH] for i in range(0, len(findings), CRITIC_BATCH)]

@@ -107,7 +107,7 @@ export default function App() {
       ],
       lastCheck: active.kind === "full"
         ? { complete: data.complete, calls_used: data.calls_used, call_limit: data.call_limit,
-            cost_usd: data.cost_usd,
+            cost_usd: data.cost_usd, documents: data.documents,
             jobId: active.id, at: new Date().toISOString() }
         : current.lastCheck,
     });
@@ -364,6 +364,15 @@ export default function App() {
 
       {demo ? <div className="banner demo">Demo mode — results are fabricated and no AI is called. Restart the server without <code>--demo</code> for real fact-checks.</div> : null}
       {server && !server.api_key ? <div className="banner warn">No OpenAI API key found. Add <code>OPENAI_API_KEY</code> to <code>.env</code> and restart the server.</div> : null}
+      {doc.lastCheck?.documents?.warning ? (
+        <div className="banner warn" role="status">
+          <span>Your documents: {doc.lastCheck.documents.warning}</span>
+          <span className="spacer" />
+          <button className="icon" aria-label="Dismiss" onClick={() => setDoc({
+            ...doc, lastCheck: { ...doc.lastCheck!, documents: { ...doc.lastCheck!.documents!, warning: null } },
+          })}>×</button>
+        </div>
+      ) : null}
       {job ? (
         <div className="banner progress">
           <div className="progressbar" role="progressbar" aria-valuemin={0} aria-valuemax={100}

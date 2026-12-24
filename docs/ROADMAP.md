@@ -12,7 +12,7 @@
 | Verified live | Check the frozen build on two unseen cases with 4/4 correct and 10/10 grounded rows. |
 | Verified live | Calendar-script repair: 10/10 on the final calendar run; fresh scripts 13/13 units on the final build, 18/19 on the prior frozen build. |
 | Verified offline | Web editor: margin comments, per-comment discussion, paragraph re-check, .docx import, demo mode. Not yet used with live API calls. |
-| Verified live once | Reference documents (RAG) in agentic mode, on one small script. |
-| Verified offline | MCP server. |
+| Verified live | Reference documents (RAG): 14/14 on held-out retrieval; two small live checks. |
+| Verified live | MCP server, driven by an MCP client. A conversation in the Claude app is still untried. |
 | Open | Compound polarity with superlative components (Kilimanjaro), reference resolution that loses detail, duplicate evidence rows, and fallback overuse on compounds. |
 | Open | Verify quotations against retrieved page content, calibrate semantic relevance across more topics and broaden supported claim shapes. |

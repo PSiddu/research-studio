@@ -332,3 +332,26 @@ Test: a synthetic 8-claim Rideau Canal script with a 7-passage notes file, writt
 - 2 of 8 expected claims were never extracted (boats counted while filming, length of the author's trip). The Extractor prompt excludes the narrator's personal anecdotes, so this is existing behaviour that the answer key overlooked. They were the only claims resting on the document alone, so the `documented` label is still unproven live.
 - Retrieval: for the 4 extracted claims with a matching passage, it was in the top 2 every time (first for 3). Everest got no passages, and the gear and baking passage was never offered. Weakly related passages were offered for the other claims, but the Fact Checker cited none that did not fit.
 - Limits: one run on one small, purpose-written script. It does not measure accuracy on real scripts or large documents, and there was no matching run without the document.
+
+## Document search repair and MCP live run (2026-12-24), lead-scored
+
+An independent review of the first version found that it worked on tiny files but not on realistic ones. This round fixed that and measured it. Ledger `57760a90…`: capped at $0.44, $0.0620 charged. Files, scripts and expected answers are in `.evals/rag/v2/` (ignored by Git).
+
+Retrieval, scored by whether the passage holding the answer was offered (top 2), hidden among about 350 passages of this project's own docs. Each set has 14 answerable and 6 unanswerable questions. The held-out set, on another topic, was written before any tuning and scored once.
+
+| Set | Search | Right passage first | In top 2 | Passages offered when none fit |
+|---|---|---|---|---|
+| Development, before | exact words | 8/14 | 8/14 | 2/6 |
+| Development, after | exact words | 8/14 | 10/14 | 0/6 |
+| Development, after | meaning and words | 11/14 | 13/14 | 0/6 |
+| Held-out, after | exact words | 12/14 | 12/14 | 2/6 |
+| Held-out, after | meaning and words | 14/14 | 14/14 | 2/6 |
+
+- On the development set, right passages had a similarity of 0.31 or more and unanswerable questions 0.22 or less, so `MIN_SIMILARITY` is 0.30. The old version was not measured with embeddings.
+- The haystack includes this project's notes about earlier test scripts, so unanswerable questions can share words with it.
+
+Full check (tag `rag-mcp-1`) through the MCP server as a separate process, driven by an MCP client, with a typeset PDF and a Word table:
+- Complete: 6/6 claims with the expected verdict and label, 21.7 s, 3 calls, $0.061. Output was capped at 6,000 tokens to fit the budget; at most 990 were used.
+- A wrong UNESCO year repeated by the PDF was Contradicted from UNESCO's page.
+- Two claims about an invented survey, which only the Word table could settle, came out Supported and Contradicted as expected, both labelled `documented`, never confirmed.
+- Limits: one small purpose-written script, and one run.

@@ -28,7 +28,7 @@ from evals.cost import estimate, reservation_microdollars
 
 MODEL = "gpt-6.2-sol"
 EFFORT = "medium"
-OUTPUT_LIMITS = {20000, 16000, 12000, 10000, 8000}  # normal caps, plus 8000 for small live tests
+OUTPUT_LIMITS = {20000, 16000, 12000, 10000, 8000, 6000}  # normal caps, plus two for small live tests
 MAX_REQUEST_BYTES = 60_000
 EMBED_URL = "https://api.openai.com/v1/embeddings"
 MARGIN = 50_000  # microdollars: one extra search fee plus context beyond the bound.
@@ -186,7 +186,7 @@ def main(argv=None):
     parser.add_argument("--tag", required=True)
     parser.add_argument("--mode", choices=("quick", "agentic"), default="quick")
     parser.add_argument("--doc", type=Path, help="Reference document, pinned as doc_sha256 in the grant")
-    parser.add_argument("--output-cap", type=int, choices=(8000,),
+    parser.add_argument("--output-cap", type=int, choices=(8000, 6000),
                         help="Lower output limit, so a small test fits a small budget")
     parser.add_argument("--careful", action="store_true")
     parser.add_argument("--call-limit", type=int, default=12)

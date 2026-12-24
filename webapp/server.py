@@ -158,17 +158,19 @@ class App:
 
     def document_list(self):
         with self.lock:
-            return [{"id": key, "name": d.name, "passages": len(d.passages)}
+            return [{"id": key, "name": d.name, "passages": len(d.passages), "note": d.note}
                     for key, d in self.documents.items()]
 
     def attach(self, data):
         name, raw = file_bytes(data)
         document = read_document(name, raw)
         with self.lock:
-            if len(self.documents) >= MAX_DOCUMENTS:
+            # Attaching a file again replaces the earlier version.
+            kept = {key: d for key, d in self.documents.items() if d.name != document.name}
+            if len(kept) >= MAX_DOCUMENTS:
                 raise WorkflowError(f"Attach at most {MAX_DOCUMENTS} documents.")
-            Library([*self.documents.values(), document], None)  # Enforces the total size limit.
-            self.documents[uuid.uuid4().hex] = document
+            Library([*kept.values(), document], None)  # Enforces the total size limit.
+            self.documents = {**kept, uuid.uuid4().hex: document}
 
     def detach(self, key):
         with self.lock:

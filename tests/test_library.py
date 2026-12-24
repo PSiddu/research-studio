@@ -12,7 +12,9 @@ import tempfile
 import threading
 from unittest import TestCase
 from unittest.mock import patch
+import zipfile
 
+from agents import Runner
 import httpx2
 from mcp import Client, StdioServerParameters
 from openai import AsyncOpenAI
@@ -24,7 +26,7 @@ from evals import quick_live
 import library
 from library import Library, read_document, select
 import main
-from mcp_server import build_server
+from mcp_server import REPORT_PART_CHARS, build_server, split_report
 import quick
 from tests.test_agentic import OTHER, SCRIPT, claims_for, source
 from tests.test_workflow import URL, result, search
@@ -107,10 +109,73 @@ def notes(embed=None):
 
 class ReadingTests(TestCase):
     def test_passages_keep_all_words_within_the_size_limit(self):
-        text = "First point. " * 200 + "\n\n" + "x" * 2000 + "\n\nLast line."
+        body = " ".join(f"Point number {n} is here." for n in range(300))
+        text = f"# Title\n\n{body}\n\n{'x' * 2000}\n\nShort item\n\nOther item\n\nLast line"
         doc = read_document("a.md", text.encode())
         self.assertTrue(all(len(p.text) <= library.PASSAGE_CHARS for p in doc.passages))
-        self.assertEqual("".join("".join(p.text for p in doc.passages).split()), "".join(text.split()))
+        together = "\n".join(p.text for p in doc.passages)
+        places = [together.index(f"Point number {n} is here.") for n in range(300)]
+        self.assertEqual(places, sorted(places))
+        self.assertEqual(together.count("x"), 2000)
+        for words in ("Title", "Short item", "Other item", "Last line"):
+            self.assertIn(words, together)
+
+    def test_passages_never_cross_headings_and_are_located_by_them(self):
+        text = ("# Canals\n\n## Erie Canal\n\n" + "It was finished in 1825 by many hands. " * 14
+                + "\n\n## Cape Cod Canal\n\nIt was completed in 1914.\n")
+        doc = read_document("a.md", text.encode())
+        for p in doc.passages:
+            self.assertEqual("1914" in p.text, "Cape Cod" in p.heading, p.locator)
+            self.assertFalse("1914" in p.text and "Erie" in p.text)
+        self.assertIn("“Cape Cod Canal”", doc.passages[-1].locator)
+        found = asyncio.run(Library([doc], None).search(["The Erie Canal was completed in 1825."]))[0]
+        self.assertEqual(found[0].heading, "Erie Canal")
+
+    def test_long_sections_repeat_a_sentence_for_context(self):
+        text = " ".join(f"Sentence {n} explains one more thing about it." for n in range(40))
+        doc = read_document("a.txt", text.encode())
+        for before, after in zip(doc.passages, doc.passages[1:]):
+            self.assertTrue(before.text.endswith(after.text.split(". ")[0] + "."))
+
+    def test_typeset_text_is_repaired(self):
+        text = ("The naviga-\ntion season and UN-\nESCO listing. A well-known route, a well-\nknown one. "
+                "From 1909-\n1916 the Anglo-\nAmerican \ufb01rm co\u00adoperated in Montre\u0301al.")
+        only = read_document("a.txt", text.encode()).passages[0].text
+        for words in ("navigation", "UNESCO", "a well-known one", "1909-1916", "Anglo-American",
+                      "firm cooperated", "Montréal"):
+            self.assertIn(words, only)
+
+    def test_tables_keep_rows_whole_and_repeat_column_names(self):
+        rows = "\n".join(f"| Lock {n} | {n}.5 m | {1800 + n} |" for n in range(60))
+        doc = read_document("a.md", f"## Locks\n\n| Station | Lift | Built |\n|---|---|---|\n{rows}\n".encode())
+        self.assertGreater(len(doc.passages), 2)
+        for p in doc.passages:
+            self.assertIn("| Station | Lift | Built |", p.text)
+            self.assertTrue(all(line.count("|") == 4 for line in p.text.split("\n") if "Lock " in line))
+
+    def test_word_headings_and_tables(self):
+        def para(text, style=""):
+            style = f'<w:pPr><w:pStyle w:val="{style}"/></w:pPr>' if style else ""
+            return f"<w:p>{style}<w:r><w:t>{text}</w:t></w:r></w:p>"
+        table = "".join("<w:tr>" + "".join(f"<w:tc>{para(c)}</w:tc>" for c in row) + "</w:tr>"
+                        for row in (("Station", "Lift"), ("Merrickville", "7.6 m")))
+        raw = BytesIO()
+        with zipfile.ZipFile(raw, "w") as archive:
+            archive.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/'
+                             f'wordprocessingml/2006/main"><w:body>{para("Lock data", "Heading1")}'
+                             f"{para('Measured in 1990.')}<w:tbl>{table}</w:tbl></w:body></w:document>")
+        passage = read_document("a.docx", raw.getvalue()).passages[0]
+        self.assertEqual((passage.heading, passage.text),
+                         ("Lock data", "Lock data\nMeasured in 1990.\nStation | Lift\nMerrickville | 7.6 m"))
+
+    def test_links_with_credentials_are_removed_not_refused(self):
+        doc = read_document("a.txt", b"Old map at https://x.com/?api_key=abcdef123456 and https://x.com/?id=7 here.")
+        self.assertEqual(doc.passages[0].text, "Old map at [link removed] and https://x.com/?id=7 here.")
+
+    def test_unreadable_pages_are_reported(self):
+        doc = read_document("scan.pdf", pdf("Opened in 1829", "", ""))
+        self.assertIn("2 of 3 pages have no readable text", doc.note)
+        self.assertIn("scan.pdf: 2 of 3", Library([doc], None).warning)
 
     def test_pdf_pages_are_located(self):
         doc = read_document("b.pdf", pdf("Opened in 1829", "Closed in 1931"))
@@ -120,8 +185,7 @@ class ReadingTests(TestCase):
     def test_unreadable_files_have_plain_errors(self):
         for name, raw, message in (("a.pdf", pdf(""), "no readable text"), ("a.pdf", b"junk", "Could not read"),
                                    ("a.docx", b"junk", "Could not read"), ("a.exe", b"x", "Attach a"),
-                                   ("a.txt", b"\xff\xfe\xff", "UTF-8"), ("a.txt", b" \n", "empty"),
-                                   ("a.txt", b"see https://x.com/?api_key=abcdef123456", "credentials")):
+                                   ("a.txt", b"\xff\xfe\xff", "UTF-8"), ("a.txt", b" \n", "empty")):
             with self.subTest(name=name, message=message), self.assertRaisesRegex(WorkflowError, message):
                 read_document(name, raw)
 
@@ -152,9 +216,38 @@ class RetrievalTests(TestCase):
         lib = Library([read_document("a.txt", b"The canal opened in 1829.\n")], embed, lines.append)
         self.assertEqual(len(self.find(lib, "The canal opened in 1829")[0]), 1)
         self.assertEqual(lib.method, "exact words only")
+        self.assertIn("only exact words were matched", lib.warning)
         self.assertEqual(len(embed.batches), 1)
         self.assertIn("RuntimeError", lines[0])
         self.assertNotIn("secret", " ".join(lines))
+
+    def test_words_match_across_spelling_differences(self):
+        doc = read_document("a.txt", ("Près de 1,500 bateaux, fourteen locks and 7.8 kilometres.\n\n"
+                                      "We sold 3 vans for $20,000.\n\n里多运河于1832年开放").encode())
+        self.assertEqual(library.terms("Pres 1500 LOCK 14"), ["pres", "1500", "lock", "14"])
+        for query in ("It has 14 locks", "1500 bateaux", "里多运河"):
+            self.assertEqual(len(self.find(Library([doc], None), query)[0]), 1, query)
+        self.assertEqual(self.find(Library([doc], None), "It runs 3,000 miles"), [[]])
+
+    def test_paid_vectors_survive_a_later_failure(self):
+        class Flaky(Embedder):
+            async def __call__(self, texts):
+                if len(self.batches) == 1:
+                    self.fail = True
+                return await super().__call__(texts)
+        text = "\n\n".join(f"# Part {n}\n\nThe canal has part {n}." for n in range(library.EMBED_BATCH + 5))
+        doc = read_document("a.md", text.encode())
+        with patch.object(library, "EMBED_AT_ONCE", 1):
+            lib = Library([doc], Flaky())
+            self.find(lib, "canal")
+        self.assertEqual(sum(p.vector is not None for p in doc.passages), library.EMBED_BATCH)
+        self.assertEqual(lib.tokens, 10 * library.EMBED_BATCH)
+
+    def test_the_same_text_in_two_files_takes_one_place(self):
+        docs = [read_document(name, b"The canal opened in 1829.") for name in ("a.txt", "b.txt")]
+        docs.append(read_document("c.txt", b"The canal opened in 1831, not 1829."))
+        found = self.find(Library(docs, None), "The canal opened in 1829")[0]
+        self.assertEqual([p.document for p in found], ["a.txt", "c.txt"])
 
     def test_document_vectors_are_computed_once(self):
         doc, embed = read_document("a.txt", b"The canal opened in 1829.\n"), Embedder()
@@ -163,7 +256,7 @@ class RetrievalTests(TestCase):
         self.assertEqual([len(b) for b in embed.batches], [1, 1, 1])  # passage, query, query
 
     def test_selection_is_capped_and_gives_every_claim_its_best_first(self):
-        rows = [library.Passage("d", "x", "a" * 10, f"P{n}") for n in range(4)]
+        rows = [library.Passage("d", "x", "a" * 10, id=f"P{n}") for n in range(4)]
         self.assertEqual(list(select([[rows[0], rows[1]], [rows[2], rows[3]]], 25)), ["P0", "P2"])
 
     def test_library_limits(self):
@@ -218,7 +311,7 @@ class PipelineTests(TestCase):
     def test_invented_passage_ids_are_dropped_and_excerpts_are_word_for_word(self):
         out, finding = self.canal(Checkers(extra=("P999", "https://x.com")))
         self.assertEqual(len(finding.sources), 1)
-        self.assertIn(finding.sources[0]["excerpt"], " ".join(NOTES.decode().split()))
+        self.assertIn(" ".join(finding.sources[0]["excerpt"].split()), " ".join(NOTES.decode().split()))
         report = agentic.render_agentic(out, "r")
         self.assertIn("notes.txt, passage 1 (your document, not an independent source)", report)
         self.assertIn("1 passage used", report)
@@ -226,6 +319,20 @@ class PipelineTests(TestCase):
         self.assertTrue(comment["evidence"][0]["document"])
         self.assertEqual(comment["evidence"][0]["url"], "")
         self.assertIn("1829", comment_context(comment)["evidence"][0]["excerpt"])
+
+    def test_a_weaker_search_is_visible_everywhere(self):
+        out = run(Checkers(), notes(Embedder(fail=True)))
+        self.assertIn("only exact words were matched", out.documents["warning"])
+        self.assertIn("**Note** — Searching by meaning failed", agentic.render_agentic(out, "r"))
+        self.assertIn("warning", quick_json(out, SCRIPT)["documents"])
+
+    def test_nothing_claims_a_search_that_never_ran(self):
+        class Broken(Checkers):
+            async def __call__(self, *args, **kw):
+                raise RuntimeError
+        report = agentic.render_agentic(run(Broken(), notes(Embedder())), "r")
+        self.assertIn("not searched", report)
+        self.assertNotIn("searched by", report)
 
     def test_embedding_cost_is_included(self):
         embed = Embedder()
@@ -252,7 +359,7 @@ class CommandLineTests(TestCase):
                 self.assertEqual(main.main([*args, "--mode", "quick"]), 1)
                 self.assertEqual(main.main([*args[:3], str(Path(folder, "missing.txt"))]), 1)
         self.assertIn("agentic mode", out.getvalue())
-        self.assertIn("Could not open missing.txt", out.getvalue())
+        self.assertRegex(out.getvalue(), r"Could not open .*missing\.txt")
 
 
 class EditorTests(TestCase):
@@ -282,6 +389,9 @@ class EditorTests(TestCase):
         self.assertEqual((status, data["documents"][0]["name"]), (200, "notes.txt"))
         self.assertEqual(self.ask("POST", "/api/documents", upload, Origin="https://evil.example")[0], 403)
         self.assertEqual(self.ask("POST", "/api/documents", {**upload, "name": "a.exe"})[0], 400)
+        again = {**upload, "data": base64.b64encode(NOTES + b"\nThe canal is short.").decode()}
+        data = self.ask("POST", "/api/documents", again)[1]
+        self.assertEqual(len(data["documents"]), 1)  # A newer version replaces the old one.
         text = "The canal opened in 1829 after digging."
         job = self.app.start(text, 60)
         job.future.result(timeout=10)
@@ -311,12 +421,9 @@ class McpTests(TestCase):
             for tool in tools.values():  # No tool may take a file path.
                 self.assertFalse([k for k in tool.input_schema["properties"] if "path" in k or "file" in k])
             started = json.loads((await call("start_check", script=SCRIPT))[1])
-            for _ in range(200):
-                state = json.loads((await call("get_check", check_id=started["check_id"]))[1])
-                if state["status"] != "running":
-                    break
-                await asyncio.sleep(0.01)
-            self.assertEqual((state["status"], state["complete"], len(state["claims"])), ("done", True, 2))
+            state = json.loads((await call("get_check", check_id=started["check_id"]))[1])
+            self.assertEqual((state["status"], state["claims_checked"], len(state["claims"])), ("done", 2, 2))
+            self.assertEqual(state["documents"]["method"], "exact words only")
             report = (await call("get_report", check_id=started["check_id"]))[1]
             self.assertIn("your document, not an independent source", report)
         self.session(steps, documents=[read_document("notes.txt", NOTES)])
@@ -332,16 +439,67 @@ class McpTests(TestCase):
             self.assertTrue(second.is_error)
             self.assertIn("already running", text)
             self.assertTrue((await call("get_report", check_id=first))[0].is_error)
+            state = json.loads((await call("get_check", check_id=first, wait_seconds=0))[1])
+            self.assertEqual((state["status"], state.get("claims")), ("running", None))
             self.assertEqual(json.loads((await call("cancel_check", check_id=first))[1])["status"], "cancelled")
             self.assertIn("limit of 1", (await call("start_check", script=SCRIPT))[1])
             self.assertIn("Unknown", (await call("get_check", check_id="nope"))[1])
             self.assertIn("No documents", (await call("search_documents", query="canal"))[1])
         self.session(steps, runner=Slow(), max_checks=1)
 
+    def test_one_call_waits_for_the_result(self):
+        class Slow(Checkers):
+            async def __call__(self, *args, **kw):
+                await asyncio.sleep(0.1)
+                return await super().__call__(*args, **kw)
+
+        async def steps(client, call):
+            check = json.loads((await call("start_check", script=SCRIPT))[1])["check_id"]
+            self.assertEqual(json.loads((await call("get_check", check_id=check))[1])["status"], "done")
+        self.session(steps, runner=Slow())
+
+    def test_missing_key_is_refused_before_a_check_starts(self):
+        async def steps(client, call):
+            answer, text = await call("start_check", script=SCRIPT)
+            self.assertTrue(answer.is_error)
+            self.assertIn("No OpenAI API key", text)
+        with patch.dict("os.environ", {"OPENAI_API_KEY": ""}):
+            self.session(steps, runner=Runner.run)
+
+    def test_a_check_that_did_nothing_is_incomplete_and_not_counted(self):
+        class Broken(Checkers):
+            async def __call__(self, *args, **kw):
+                raise RuntimeError
+
+        async def steps(client, call):
+            for _ in range(2):  # max_checks is 1, but neither run could spend anything.
+                check = json.loads((await call("start_check", script=SCRIPT))[1])["check_id"]
+                state = json.loads((await call("get_check", check_id=check))[1])
+                self.assertEqual(state["status"], "incomplete")
+                self.assertTrue(state["problems"])
+        self.session(steps, runner=Broken(), max_checks=1)
+
+    def test_unusable_documents_are_reported_through_the_tools(self):
+        async def steps(client, call):
+            for name, arguments in (("start_check", {"script": SCRIPT}), ("list_documents", {}),
+                                    ("search_documents", {"query": "canal"})):
+                answer, text = await call(name, **arguments)
+                self.assertTrue(answer.is_error)
+                self.assertIn("Could not open notes.pdf", text)
+        self.session(steps, problem="Could not open notes.pdf")
+
+    def test_long_reports_come_in_parts_that_lose_nothing(self):
+        report = "# Title\n\n" + "".join(f"## C{n}\n\n{'word ' * 400}\n\n" for n in range(60))
+        parts = split_report(report)
+        self.assertGreater(len(parts), 1)
+        self.assertEqual("".join(parts), report)
+        self.assertTrue(all(len(p) <= REPORT_PART_CHARS for p in parts))
+
     def test_document_search(self):
         async def steps(client, call):
-            answer, _ = await call("search_documents", query="canal opened 1829")
-            self.assertIn("1829", json.dumps([c.text for c in answer.content]))
+            answer = json.loads((await call("search_documents", query="canal opened 1829"))[1])
+            self.assertEqual(answer["searched_by"], "exact words only")
+            self.assertIn("1829", answer["passages"][0]["text"])
         self.session(steps, documents=[read_document("notes.txt", NOTES)])
 
     def test_real_process_speaks_clean_mcp_over_stdio(self):
