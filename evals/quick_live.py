@@ -16,6 +16,7 @@ import asyncio
 from dataclasses import asdict, replace
 from hashlib import sha256
 import json
+import math
 from pathlib import Path
 import time
 
@@ -27,8 +28,9 @@ from evals.cost import estimate, reservation_microdollars
 
 MODEL = "gpt-6.2-sol"
 EFFORT = "medium"
-OUTPUT_LIMITS = {20000, 16000, 12000, 10000}  # quick check, second check and all three agents
+OUTPUT_LIMITS = {20000, 16000, 12000, 10000, 8000}  # normal caps, plus 8000 for small live tests
 MAX_REQUEST_BYTES = 60_000
+EMBED_URL = "https://api.openai.com/v1/embeddings"
 MARGIN = 50_000  # microdollars: one extra search fee plus context beyond the bound.
 
 
@@ -41,7 +43,19 @@ def charged(directory):
     return total
 
 
+def approve_embedding(request):
+    """Reservation for one document-search request. A token is at least one byte."""
+    from library import EMBED_DIMENSIONS, EMBED_MODEL, EMBED_PRICE
+    body = json.loads(request.content)
+    if (request.method != "POST" or len(request.content) > MAX_REQUEST_BYTES
+            or body.get("model") != EMBED_MODEL or body.get("dimensions") != EMBED_DIMENSIONS):
+        raise ValueError("Request outside the authorized quick run")
+    return max(1, math.ceil(len(request.content) * EMBED_PRICE))
+
+
 def approve(request):
+    if str(request.url) == EMBED_URL:
+        return approve_embedding(request)
     if request.method != "POST" or str(request.url) != URL or len(request.content) > MAX_REQUEST_BYTES:
         raise ValueError("Request outside the authorized quick run")
     body = json.loads(request.content)
@@ -91,6 +105,13 @@ class Guard:
             if response.status_code == 200:
                 data = response.json()
                 usage = data["usage"]
+                if str(response.request.url) == EMBED_URL:
+                    from library import EMBED_PRICE
+                    micro = max(1, math.ceil(usage["total_tokens"] * EMBED_PRICE))
+                    (self.directory / f"request-{index}.actual").write_text(str(micro))
+                    self.settled.append({"request": index, "usd": micro / 1e6,
+                                         "embedding_tokens": usage["total_tokens"]})
+                    return
                 searches = sum(1 for item in data.get("output", ()) if item.get("type") == "web_search_call")
                 cost = estimate(MODEL, input_tokens=usage["input_tokens"],
                                 output_tokens=usage["output_tokens"], searches=searches,
@@ -108,7 +129,8 @@ class Guard:
 
 
 async def guarded_quick(directory, limit, text, *, transport=None, concurrency=4, call_limit=12,
-                        progress=None, mode="quick", careful=False):
+                        progress=None, mode="quick", careful=False, documents=(), found=None,
+                        output_cap=None):
     from agents import OpenAIProvider, RunConfig, Runner
     from openai import AsyncOpenAI
     import quick
@@ -126,15 +148,30 @@ async def guarded_quick(directory, limit, text, *, transport=None, concurrency=4
             extra = {"service_tier": "default"}
             if agent.tools:
                 extra["max_tool_calls"] = 1
-            bounded = agent.clone(model_settings=replace(agent.model_settings, store=False,
-                                                         extra_body=extra))
+            settings = replace(agent.model_settings, store=False, extra_body=extra)
+            if output_cap:
+                settings = replace(settings, max_tokens=min(output_cap, settings.max_tokens))
+            bounded = agent.clone(model_settings=settings)
             return await Runner.run(bounded, raw, max_turns=max_turns, run_config=config)
 
         if mode == "agentic":
             import agentic
+            library = None
+            if documents:
+                from library import Library, embed_with
+                library = Library(documents, lambda texts: embed_with(client, texts), quick.log_problem)
+                search = library.search
+
+                async def recorded(queries, **options):  # Keeps what was retrieved, for scoring.
+                    answer = await search(queries, **options)
+                    if found is not None:
+                        found.extend({"claim": q, "passages": [[p.locator, p.text] for p in rows]}
+                                     for q, rows in zip(queries, answer))
+                    return answer
+                library.search = recorded
             run = await agentic.run_agentic(text, run_agent, concurrency=concurrency,
                                             call_limit=call_limit, progress=progress,
-                                            careful=careful)
+                                            careful=careful, library=library)
         else:
             run = await quick.run_quick(text, run_agent, concurrency=concurrency,
                                         call_limit=call_limit, progress=progress)
@@ -148,6 +185,9 @@ def main(argv=None):
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--mode", choices=("quick", "agentic"), default="quick")
+    parser.add_argument("--doc", type=Path, help="Reference document, pinned as doc_sha256 in the grant")
+    parser.add_argument("--output-cap", type=int, choices=(8000,),
+                        help="Lower output limit, so a small test fits a small budget")
     parser.add_argument("--careful", action="store_true")
     parser.add_argument("--call-limit", type=int, default=12)
     parser.add_argument("--concurrency", type=int, default=4)
@@ -167,6 +207,13 @@ def main(argv=None):
     if sha256(raw).hexdigest() != args.sha256:
         raise SystemExit("Script differs from its pinned SHA-256")
     text = raw.decode("utf-8")
+    documents, found = [], []
+    if args.doc or authorized.get("doc_sha256"):
+        from library import read_document
+        content = args.doc.read_bytes() if args.doc else b""
+        if args.mode != "agentic" or sha256(content).hexdigest() != authorized.get("doc_sha256"):
+            raise SystemExit("Document differs from its pinned SHA-256")
+        documents = [read_document(args.doc.name, content)]
     out = directory / f"quick-{args.tag}"
     with locked(directory):
         out.mkdir()  # Fails if the tag already ran.
@@ -180,21 +227,24 @@ def main(argv=None):
         try:
             run, guard = asyncio.run(guarded_quick(
                 directory, grant["total_microdollars"], text, progress=progress, mode=args.mode,
-                call_limit=args.call_limit, concurrency=args.concurrency, careful=args.careful))
+                call_limit=args.call_limit, concurrency=args.concurrency, careful=args.careful,
+                documents=documents, found=found, output_cap=args.output_cap))
         except Exception as exc:  # Type only; messages can echo request text.
             error = type(exc).__name__
         seconds = round(time.monotonic() - started, 1)
         record = {"tag": args.tag, "input_sha256": args.sha256, "seconds": seconds, "error": error,
-                  "charged_microdollars": charged(directory) - before}
+                  "output_cap": args.output_cap, "charged_microdollars": charged(directory) - before}
         if run is not None:
             record.update(complete=run.complete, calls_used=run.calls_used, parts=len(run.parts),
                           failed_parts=run.failed_parts, settled=guard.settled,
+                          cost_usd=run.cost_usd, problems=run.problems, retrieved=found,
+                          documents=getattr(run, "documents", None),
                           findings=[asdict(f) for f in run.findings])
             label = ("quick mode" if args.mode != "agentic"
                      else "three-agent check, careful" if args.careful else "three-agent check")
             (out / "report.md").write_text(quick.render_quick(run, receipt(text), mode=label))
         (out / "run.json").write_text(json.dumps(record, indent=1, ensure_ascii=False))
-    print(json.dumps({k: v for k, v in record.items() if k not in ("findings", "settled")}, indent=1))
+    print(json.dumps({k: v for k, v in record.items() if k not in ("findings", "settled", "retrieved")}, indent=1))
 
 
 if __name__ == "__main__":

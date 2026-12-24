@@ -27,6 +27,14 @@ The conditional fidelity pass supports the Claim Extractor. The script workflow 
 
 The React app in [web/](../web/) keeps the document, comments and chat threads in local storage. [anchors.ts](../web/src/anchors.ts) moves comment anchors through edits (single changed region), marks a comment outdated when its sentence text changes, and carries a discussion to the overlapping comment after a re-check.
 
+## Reference documents and MCP
+
+[library.py](../library.py) reads attached files (.pdf, .docx, .txt, .md), splits them into passages of up to 900 characters and ranks them for each claim by embedding similarity and BM25, fused by reciprocal rank. A passage must clear a minimum score. Each claim gets at most 2 passages and each Fact Checker batch at most 24,000 characters. An embedding failure turns embeddings off for that run and falls back to words.
+
+In [agentic.py](../agentic.py), batches with passages use `document_checker`: the same Fact Checker with [extra instructions](../prompts/agentic_documents.md) and a `passages` output field. Batches without passages use the unchanged agent and payload. The Critic never receives passages. Python drops passage IDs it did not supply and attaches its own copy of the text. A document counts toward the `documented` label, never `confirmed` or `sourced`. The editor holds documents in process memory only.
+
+[mcp_server.py](../mcp_server.py) exposes agentic mode over MCP (stdio): `start_check`, `get_check`, `get_report`, `cancel_check`, `list_documents` and `search_documents`. Documents are set at launch with `--docs`. No tool takes a path. One check runs at a time, up to `--max-checks` per session (default 5).
+
 ## Settings and limits
 
 [orchestrator.py](../orchestrator.py) reads `OPENAI_MODEL` (fallback `gpt-4.1-mini`), optional `OPENAI_SELECTION_MODEL` (inherits application model), and optional `OPENAI_REASONING_EFFORT`. These apply to application API calls. Codex development model and effort come from a separate configuration.

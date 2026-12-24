@@ -64,7 +64,8 @@ class DemoRunner:
                       for n, body in re.findall(r"\[S(\d+)\] ([^\[]*)", data["script"])
                       if factual(body.strip())]
             return outcome(dict(claims=claims))
-        if agent in (agentic.fact_checker, agentic.careful_checker, agentic.critic):
+        with_documents = agent in (agentic.document_checker, agentic.careful_document_checker)
+        if with_documents or agent in (agentic.fact_checker, agentic.careful_checker, agentic.critic):
             rows = []
             for item in data["claims"]:
                 salt = item["claim"].encode()[::-1] if agent is agentic.critic else item["claim"].encode()
@@ -76,6 +77,9 @@ class DemoRunner:
                 if agent is not agentic.critic:
                     row["correction"] = ("DEMO: a suggested rewording would appear here."
                                          if label in ("Contradicted", "Misleading") else None)
+                if with_documents:
+                    row["passages"] = [dict(id=p, stance="context", note="Simulated use of your document")
+                                       for p in item["passages"][:1]]
                 rows.append(row)
             key = "opinions" if agent is agentic.critic else "results"
             return outcome({key: rows}, searched=True)

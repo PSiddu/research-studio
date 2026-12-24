@@ -11,6 +11,9 @@ Approved by the user on 2026-12-17 to replace the old pipeline as thorough mode.
    never sees a Fact Checker's verdict, so it runs at the same time as them.
    reconcile() compares the two verdicts; disagreements are surfaced.
 
+With reference documents attached (library.py), Fact Checkers also receive the
+passages closest to their claims. Runs without documents are unchanged.
+
 Python owns anchoring, source observation labels, the call ceiling, completeness
 and reporting. Shared pieces (Finding, QuickRun, anchoring, sources,
 reconciliation, the report) live in quick.py.
@@ -22,12 +25,15 @@ from openai.types.shared import Reasoning
 import os
 import re
 import time
+from typing import Literal
 
 from agents import Runner
 
 from quick import (CONTEXT_CHARS, FALSEISH, Finding, Opinions, QuickRun, QuickSource,
                    Throttle, anchor, call_cost, overlap, log_problem, mark_sources, observed_urls,
                    patient_invoke, render_quick, strong_agent)
+from library import select
+from orchestrator import PROMPTS_DIR
 from schemas import Record, Verdict
 from script_parts import split_parts
 from scripts import MAX_CHARACTERS, index_units
@@ -75,6 +81,20 @@ class Checks(Record):
     results: list[CheckResult]
 
 
+class PassageUse(Record):
+    id: str
+    stance: Literal["supports", "contradicts", "context", "qualifies"]
+    note: str
+
+
+class DocumentCheckResult(CheckResult):
+    passages: list[PassageUse]
+
+
+class DocumentChecks(Record):
+    results: list[DocumentCheckResult]
+
+
 # Extraction is truth-neutral and needs no research, so it has no search tool.
 extractor = strong_agent("Claim Extractor", "agentic_extractor.md", Extraction, 20000, search=False,
                          effort="low")
@@ -86,6 +106,12 @@ fact_checker = strong_agent("Fact Checker", "agentic_checker.md", Checks, 16000,
 # 15/4/2 vs 16/3/2 graded: no measurable accuracy gain.
 careful_checker = fact_checker.clone(model_settings=replace(
     fact_checker.model_settings, reasoning=Reasoning(effort="medium")))
+# The same Fact Checkers for runs with reference documents: extra instructions and
+# a field for the passages used. Not a new role.
+_documents_prompt = (PROMPTS_DIR / "agentic_documents.md").read_text(encoding="utf-8")
+document_checker, careful_document_checker = (
+    agent.clone(instructions=agent.instructions + "\n" + _documents_prompt, output_type=DocumentChecks)
+    for agent in (fact_checker, careful_checker))
 critic = strong_agent("Critic", "agentic_critic.md", Opinions, 16000, search=False, effort="low")
 
 
@@ -142,21 +168,39 @@ def agreement(verdict, sources, second):
     - Supported against Contradicted/Misleading, either way round: disputed.
     - The Critic unsure but the Fact Checker's search saw a source: sourced (no
       doubt is cast on a sourced verdict just because memory cannot recall it).
+    - A fitting passage from the author's own documents, but no web source:
+      documented, never confirmed, because the author's file is not independent.
     - Anything else (one side unsure): unconfirmed. The Fact Checker's verdict
       stands; a memory-only Critic never overrides it."""
     other = second["verdict"]
     fitting = {"Supported": ("supports",)}.get(verdict, ("contradicts", "qualifies"))
-    seen = any(s.get("observed") and s.get("stance") in fitting for s in sources)
+    fits = [s for s in sources if s.get("observed") and s.get("stance") in fitting]
+    seen = any(not s.get("document") for s in fits)
     unsure = ("Insufficient evidence", "Non-verifiable")
     if other == verdict and verdict in unsure:
         return "confirmed"
     if other == verdict or (verdict in FALSEISH and other in FALSEISH):
-        return "confirmed" if seen else "agreed"
+        return "confirmed" if seen else "documented" if fits else "agreed"
     if {verdict, other} & {"Supported"} and ({verdict, other} & FALSEISH):
         return "disputed"
-    if other in unsure and verdict not in unsure and seen:
-        return "sourced"
+    if other in unsure and verdict not in unsure and fits:
+        return "sourced" if seen else "documented"
     return "unconfirmed"
+
+
+def document_rows(uses, supplied):
+    """Source rows for the passages an answer used. Ids that were not supplied in
+    that call are dropped; the excerpt is Python's own copy of the passage."""
+    rows, seen = [], set()
+    for use in uses:
+        passage = supplied.get(use.id.strip("[]"))
+        if passage is None or passage.id in seen:
+            continue
+        seen.add(passage.id)
+        rows.append({"title": f"{passage.document}, {passage.locator}", "url": "",
+                     "stance": use.stance, "note": use.note, "observed": True,
+                     "document": True, "excerpt": passage.text})
+    return rows
 
 
 def settle(finding):
@@ -167,9 +211,10 @@ def settle(finding):
 
 async def run_agentic(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENCY,
                       call_limit=DEFAULT_CALL_LIMIT, progress=None, on_update=None,
-                      careful=False):
+                      careful=False, library=None):
     """Check `text` with the three agents. progress(used, limit, stage) and
-    on_update(run) are called on the event loop thread whenever state changes."""
+    on_update(run) are called on the event loop thread whenever state changes.
+    library is an optional library.Library of the author's reference documents."""
     validate_input(text)
     if not text.strip():
         raise WorkflowError("Empty script.")
@@ -183,6 +228,10 @@ async def run_agentic(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENC
     run.mode = "agentic"
     run.careful = careful
     run.stages = {"extracted": None}
+    run.documents = None if library is None else {
+        "names": list(library.names), "method": library.method, "used": 0}
+    related = {}  # id(finding) -> its closest document passages
+    spent_before = 0.0 if library is None else library.cost_usd
     if len(text) <= SINGLE_CALL_CHARS:
         run.parts = split_parts(text, 10**9)
     else:
@@ -286,11 +335,22 @@ async def run_agentic(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENC
             claims.append(item)
         return {"script": script, "claims": claims}
 
+    def with_passages(payload, batch):
+        """The payload plus the passages closest to its claims, and those passages."""
+        supplied = select([related.get(id(f), []) for f in batch])
+        for item, f in zip(payload["claims"], batch):
+            item["passages"] = [p.id for p in related.get(id(f), []) if p.id in supplied]
+        payload["documents"] = [{"id": p.id, "file": p.document, "place": p.locator, "text": p.text}
+                                for p in supplied.values()]
+        return payload, supplied
+
     async def check(batch, retry=True):
+        agent, payload, supplied = careful_checker if careful else fact_checker, payload_for(batch), {}
+        if any(related.get(id(f)) for f in batch):
+            agent = careful_document_checker if careful else document_checker
+            payload, supplied = with_passages(payload, batch)
         try:
-            output, observed = await call(careful_checker if careful else fact_checker,
-                                          payload_for(batch), CHECK_TIMEOUT,
-                                          "Researching claims")
+            output, observed = await call(agent, payload, CHECK_TIMEOUT, "Researching claims")
             answers = {r.id: r for r in output.results}
         except WorkflowError as exc:
             answers, reason = {}, str(exc)
@@ -305,6 +365,8 @@ async def run_agentic(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENC
             f.verdict, f.explanation = answer.verdict, answer.explanation
             f.correction = answer.correction
             f.sources = mark_sources(answer.sources, observed)
+            if supplied:
+                f.sources += document_rows(answer.passages, supplied)
             settle(f)
         changed("Researching claims")
         if missing and retry:
@@ -367,6 +429,12 @@ async def run_agentic(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENC
             finding.id = f"C{number}"
         run.repeats = [(f.start, f.end, latest[key(f)]) for f in dropped if f.start is not None]
         findings = list(run.findings)
+        if library is not None and findings:
+            changed("Searching your documents")
+            for f, passages in zip(findings, await library.search([f.claim for f in findings])):
+                related[id(f)] = passages
+            run.documents["method"] = library.method
+            run.cost_usd += library.cost_usd - spent_before
         checks = [findings[i:i + CHECK_BATCH] for i in range(0, len(findings), CHECK_BATCH)]
         reviews = [findings[i:i + CRITIC_BATCH] for i in range(0, len(findings), CRITIC_BATCH)]
         # Every batch may need one retry. Reserve the checks and their retries
@@ -389,6 +457,9 @@ async def run_agentic(text, runner=Runner.run, *, concurrency=DEFAULT_CONCURRENC
                 work.append(review(reviews[index]))
         tasks = [asyncio.ensure_future(job) for job in work]
         await asyncio.gather(*tasks)
+        if run.documents is not None:
+            run.documents["used"] = len({(s["title"], s["excerpt"]) for f in run.findings
+                                         for s in f.sources if s.get("document")})
         if run.placement["moved"] or run.placement["unplaced"]:
             log_problem(f"Sentence numbers: {run.placement['moved']} missing and matched by wording, "
                         f"{run.placement['unplaced']} unplaced, {run.placement['named']} as named")

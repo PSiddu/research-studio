@@ -80,6 +80,9 @@ def main(argv=None):
                         help="Script mode: agentic (three strong-model agents, default), quick "
                              "(one check call plus a second check) or legacy (original pipeline)")
     parser.add_argument("--quick", action="store_true", help="Same as --mode quick")
+    parser.add_argument("--docs", type=Path, nargs="+", default=[], metavar="FILE",
+                        help="Agentic mode: your own reference documents (.pdf, .docx, .txt, .md) "
+                             "for the Fact Checkers to consult")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--file", type=Path, help="Word (.docx), UTF-8 text or Markdown script")
     mode.add_argument("--stdin", action="store_true", help="Read a multiline script until EOF")
@@ -105,6 +108,10 @@ def main(argv=None):
         print("--mode and --quick apply to scripts; pass --file or --stdin.")
         return 1
 
+    if args.docs and (args.mode != "agentic" or not script_mode):
+        print("--docs applies to scripts checked in agentic mode.")
+        return 1
+
     received = receipt(text)
     print(received, flush=True)
     print("\nResearching...\n")
@@ -123,6 +130,10 @@ def main(argv=None):
                 render_mode = quick.render_quick
             elif args.mode == "agentic":
                 import agentic
+                if args.docs:
+                    from library import Library, load_paths
+                    from quick import log_problem
+                    options["library"] = Library(load_paths(args.docs), log=log_problem)
                 script = asyncio.run(agentic.run_agentic(text, careful=args.careful, **options))
                 render_mode = agentic.render_agentic
             else:

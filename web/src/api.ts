@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatSource, Health, Job, DocComment, Mode } from "./types.ts";
+import type { ChatMessage, ChatSource, Health, Job, DocComment, Mode, ReferenceDocument } from "./types.ts";
 
 async function request<T>(path: string, body?: unknown): Promise<T> {
   let response: Response;
@@ -23,15 +23,25 @@ export const getJob = (id: string) => request<Job>(`/api/checks/${id}`);
 export const cancelJob = (id: string) => request<Job>(`/api/checks/${id}/cancel`, {});
 export const reportUrl = (id: string) => `/api/checks/${id}/report.md`;
 
-export async function importFile(file: File): Promise<string> {
+async function encoded(file: File) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   let binary = "";
   for (let i = 0; i < bytes.length; i += 0x8000) {
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   }
-  const result = await request<{ text: string }>("/api/import", { name: file.name, data: btoa(binary) });
-  return result.text;
+  return { name: file.name, data: btoa(binary) };
 }
+
+export async function importFile(file: File): Promise<string> {
+  return (await request<{ text: string }>("/api/import", await encoded(file))).text;
+}
+
+type Documents = { documents: ReferenceDocument[] };
+export const listDocuments = async () => (await request<Documents>("/api/documents")).documents;
+export const attachDocument = async (file: File) =>
+  (await request<Documents>("/api/documents", await encoded(file))).documents;
+export const removeDocument = async (id: string) =>
+  (await request<Documents>(`/api/documents/${id}/remove`, {})).documents;
 
 export interface ChatReply {
   reply: string;

@@ -24,7 +24,11 @@ from its own knowledge without web search, so it can flag disagreements but
 never overrides the Fact Checker. The
 original pipeline remains as `legacy` mode (CLI `--mode legacy`, API only in
 the editor) and is still what the offline benchmark measures. A paragraph re-check
-in the editor uses the mode the user selected.
+in the editor uses the mode the user selected. Approved (user, 2026-12-24):
+reference documents (`library.py`) give agentic Fact Checkers passages from the
+author's files, and `mcp_server.py` exposes agentic mode over MCP. A document is
+never independent confirmation, and the Critic never sees it. Neither adds an
+application agent.
 
 ## Engineering workflow
 

@@ -118,7 +118,11 @@ def quick_json(run, text, live=False):
                              "explanation": f.final_explanation})
             continue
         unit = unit_for(f.start)
-        evidence = [{"title": s["title"], "url": s["url"], "stance": s["stance"],
+        evidence = [{"title": s["title"], "url": "", "stance": s["stance"], "passage": s["note"],
+                     "observed": True, "document": True, "excerpt": s["excerpt"],
+                     "relevance": "From your documents, not an independent source"}
+                    if s.get("document") else
+                    {"title": s["title"], "url": s["url"], "stance": s["stance"],
                      "passage": s["note"], "observed": s["observed"],
                      "relevance": "Found in this check's own search" if s["observed"]
                      else "Unverified: not returned by the model's search"} for s in f.sources]
@@ -156,6 +160,7 @@ def quick_json(run, text, live=False):
                             "kind": kind, "reason": reason})
     return {"complete": run.complete and not live, "live": live, "mode": getattr(run, "mode", "quick"),
             "problems": list(getattr(run, "problems", [])),
+            "documents": getattr(run, "documents", None),
             "cost_usd": round(getattr(run, "cost_usd", 0.0), 4),
             "calls_used": run.calls_used, "call_limit": run.call_limit, "units": len(units),
             "parts": len(run.parts), "parts_done": run.parts_done,

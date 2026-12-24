@@ -66,6 +66,16 @@ The prior task left uncommitted application, prompt, test and evaluation work in
 
 `python -m webapp.server` serves a Google Docs-style editor (React app in `web/`, built to `web/dist`). Claims become margin comments; each comment has its own chat with the user-approved Comment Discussion role (`webapp/chat.py`, `prompts/comment_chat.md`), which may search but never changes verdicts and can offer a paragraph re-check. `--demo` fabricates labeled results with no API calls. Results stream in: `run_script` gained an optional read-only `on_script` hook (the only pipeline change; benchmark parity unchanged), and the server snapshots the live run on every agent call. Claims appear as "Checking…" after extraction and fill in as preliminary verdicts until the check finishes. Build digest (`cat *.py prompts/*.md`) is now `a06ebc929d2652015…`. 189 Python tests pass (16 in `tests/test_webapp.py`, one paid skip), 10 frontend tests pass (`cd web && npm test`), dev benchmark parity holds. The independent review found a blocking defect, now fixed: per-job event loops would break the SDK's shared HTTP client after the first call, so all jobs and chats now run on one long-lived loop. Its other fixes cover discussion loss on re-check, wrong incomplete messages, CRLF files, chat poisoning, framing headers and the sentence cap. Exercised in a browser in demo mode only; no live check or chat has run through the web app yet. Known gap: typing a character that matches the start of a highlighted sentence, immediately before it, can falsely mark that comment outdated (single-region diff).
 
+## Reference documents (RAG) and MCP server (2026-12-24) — documents live verified once; MCP offline only
+
+Fact Checkers can consult passages from the author's own files (`library.py`, `prompts/agentic_documents.md`): editor **References** button, CLI `--docs`, MCP `--docs`. `mcp_server.py` lets MCP clients run checks. Design is in [architecture](ARCHITECTURE.md#reference-documents-and-mcp), rationale in [decisions](DECISIONS.md). Runs without documents send the same payloads as before.
+
+- 251 Python tests run, one paid skip (24 in `tests/test_library.py`, including a real MCP process over stdio); frontend 9/9; dev benchmark parity exact; the editor flow was exercised in demo mode.
+- Live run `rag-rideau-1`: complete, $0.0525, 6/6 extracted claims correct, and a wrong date repeated in the notes was still caught. See [results](EVALUATION_RESULTS.md). The ledger `f10fede8…` is retired; no budget is authorized.
+- The guard (`evals/quick_live.py`) now covers embeddings, pins the document hash (`--doc`) and offers `--output-cap 8000` for small budgets.
+- Decided (user, 2026-12-24): the Extractor keeps skipping personal anecdotes, even with documents attached. The `documented` label is therefore still unproven live.
+- Not verified: large or real documents, use from a real Claude client. The cut-offs in `library.py` are untuned. No independent review was done.
+
 ## Agentic mode (2026-12-17) — the default; latest live run 16/21, $0.23, ~1.5 min
 
 The user wanted the three-role design kept, but fast and accurate. `agentic.py` runs the three roles on `gpt-6.2-sol` at medium reasoning:

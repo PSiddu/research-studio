@@ -135,13 +135,15 @@ export const CommentCard = forwardRef<HTMLDivElement, Props>(function CommentCar
                   {comment.evidence.map((e, i) => (
                     <li key={i}>
                       <span className={`stance stance-${e.stance}`}>{STANCE[e.stance]}</span>{" "}
-                      <a href={e.url} target="_blank" rel="noopener noreferrer">{e.title}</a>
+                      {e.document ? <strong>{e.title}</strong>
+                        : <a href={e.url} target="_blank" rel="noopener noreferrer">{e.title}</a>}
                       {e.observed === false ? <span className="unverified" title="The model cited this page but its own search did not return it. It may not exist or may not say this.">unverified</span> : null}
                       <div className="passage">{e.passage}</div>
+                      {e.excerpt ? <blockquote className="excerpt">{e.excerpt}</blockquote> : null}
                       <div className="relevance">{e.relevance}</div>
                     </li>
                   ))}
-                  <li className="caveat">Passages are the AI's summaries of search results, not verified quotes. Open the source to confirm.</li>
+                  <li className="caveat">Notes are the AI's summaries, not verified quotes. Open web sources to confirm.{comment.evidence.some((e) => e.document) ? " Quoted blocks are word for word from your documents." : ""}</li>
                 </ul>
               ) : null}
             </div>

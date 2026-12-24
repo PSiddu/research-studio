@@ -1,12 +1,12 @@
 # Research Studio
 
-**A multi-agent AI fact-checker for YouTube scripts.** Paste a script into a Google Docs-style editor. A team of AI agents pulls out every factual claim, researches the claims on the web in parallel, and has an independent critic check its work. Each claim comes back as a margin comment with a verdict, a suggested fix and sources, and you can open a chat about any comment.
+**A multi-agent AI fact-checker for YouTube scripts.** Paste a script into a Google Docs-style editor. A team of AI agents pulls out every factual claim, researches the claims on the web in parallel, and has an independent critic check its work. Each claim comes back as a margin comment with a verdict, a suggested fix and sources, and you can open a chat about any comment. Attach your own documents and the agents consult them too (**RAG**), or run it from Claude and other AI clients through its **MCP server**.
 
 ![Python](https://img.shields.io/badge/Python-3.15-3776AB?logo=python&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-7-3178C6?logo=typescript&logoColor=white)
 ![OpenAI Agents SDK](https://img.shields.io/badge/OpenAI_Agents_SDK-0.27-412991)
-![Tests](https://img.shields.io/badge/tests-222_offline_%2B_9_frontend-brightgreen)
+![Tests](https://img.shields.io/badge/tests-250_offline_%2B_9_frontend-brightgreen)
 
 > **Under 2 minutes and about $0.23 for a 1,500-word script.** On a script with a pre-registered answer key, it caught the script's real errors and never marked a false claim as true.
 
@@ -40,7 +40,7 @@ flowchart LR
 | Role | Job | Tools |
 |---|---|---|
 | **Claim Extractor** | Reads the whole script and lists every checkable claim and the numbered sentence it comes from. Skips opinions, jokes, production notes and links. Stays *truth-neutral*: a false claim must still be extracted exactly as written. | None (structured output) |
-| **Fact Checkers** | Research batches of claims **in parallel**. Each returns a verdict (*Supported / Contradicted / Misleading / Insufficient evidence / Non-verifiable*), a one-line explanation, a suggested correction and sources. | Web search |
+| **Fact Checkers** | Research batches of claims **in parallel**. Each returns a verdict (*Supported / Contradicted / Misleading / Insufficient evidence / Non-verifiable*), a one-line explanation, a suggested correction and sources. | Web search, plus passages from your documents if attached |
 | **Critic** | Independently reviews **every** claim at the same time as the Fact Checkers, **without seeing their verdicts**, and is told to look for reasons a claim is wrong. | None (its own knowledge) |
 | **Comment Discussion** | Each margin comment has its own chat. It can search the web and offer to re-check a paragraph, but **cannot change a verdict**. | Web search |
 
@@ -73,6 +73,8 @@ If something fails, the claim is marked *Not finished* with the actual cause (fo
 
 ## Engineering highlights
 
+- **Document retrieval (RAG) that stays honest.** Attach PDFs, Word files or notes and each claim is matched to its closest passages with hybrid search: OpenAI embeddings for meaning and BM25 for exact words, combined with reciprocal rank fusion. Python accepts only passages it actually supplied and quotes them word for word. Your own notes aren't an independent source, so they never earn a "confirmed" label by themselves, and the Critic never sees them. If embeddings fail, search falls back to exact words.
+- **MCP server.** Claude, or any MCP client, can start a check, follow its progress, read the report and search your documents. No tool accepts a file path, one check runs at a time, and each session has a check limit.
 - **Source provenance checks.** Models sometimes invent sources. Python compares every cited URL with the search results the model *actually received* in that same call and labels any other source "unverified". Agreement counts as "confirmed" only when a source that genuinely supports the verdict was observed.
 - **Sentence-number anchoring, checked by code.** Every agent sees the script once, with numbered sentences. The Extractor names a claim's sentence instead of copying it out, which cut its output by a third and extraction time from 41 s to 28 s. Python validates every number against the script and falls back to matching the claim's wording only when a number is missing; an earlier "auto-correct" step was removed after live runs showed it misplaced claims the Extractor had placed correctly. Outline and note lines that restate a checked claim are labelled "Same claim as Cn" instead of looking unchecked.
 - **Graceful rate limiting.** A shared throttle pauses the whole run and halves its concurrency when OpenAI returns a rate limit, then retries with jittered backoff. Throttled requests aren't billed, and an empty account is reported immediately rather than retried.
@@ -85,7 +87,7 @@ If something fails, the claim is marked *Not finished* with the actual cause (fo
   Every call's token usage is turned into a live cost readout in the editor.
 - **Live streaming UI.** Claims appear as *Checking…* comments right after extraction and fill in as verdicts arrive. A progress bar estimates time left from measured timings, so it never shows 100% early.
 - **Evaluation with a spending guard.** Live tests run through a guard that books each API request's worst-case cost before sending it, enforces a budget, and records the real cost afterwards. Results are scored against **pre-registered answer keys** that the agents never see.
-- **Offline-first tests.** 222 Python tests and 9 frontend tests run against simulated SDK responses. The test package blocks all network access, so no test can make a paid call. A benchmark keeps exact parity checks on the original pipeline.
+- **Offline-first tests.** 250 Python tests and 9 frontend tests run against simulated SDK responses. The test package blocks all network access, so no test can make a paid call. A benchmark keeps exact parity checks on the original pipeline.
 - **Security-minded.**
   - The server listens on localhost only and rejects requests from other sites.
   - Script text and web pages are treated as untrusted data in every prompt.
@@ -139,7 +141,22 @@ Or use the command line, which writes a Markdown report:
 .venv/bin/python main.py --file script.docx              # three agents (default)
 .venv/bin/python main.py --file script.docx --careful    # Fact Checkers reason more carefully
 .venv/bin/python main.py --file script.docx --mode quick # one-pass check + blind second check
+.venv/bin/python main.py --file script.docx --docs notes.pdf brief.docx  # consult your documents
 ```
+
+### Reference documents
+
+In the editor, press **References** and attach `.pdf`, `.docx`, `.txt` or `.md` files. They're used in the default three-agent mode. Their text is sent to OpenAI for embedding, and the closest passages go to the Fact Checkers. The editor keeps files in memory until the server restarts. Scanned PDFs without text aren't supported.
+
+### Use it from Claude (MCP)
+
+From the project folder, register the server with Claude Code:
+
+```sh
+claude mcp add research-studio -- "$PWD/.venv/bin/python" "$PWD/mcp_server.py"
+```
+
+Then ask Claude to fact-check a script. Add `--docs notes.pdf` at the end to attach documents, or `--max-checks 2` to lower the limit of 5 checks per session. Checks use your OpenAI key.
 
 ### Check modes
 
@@ -163,6 +180,8 @@ Or use the command line, which writes a Markdown report:
 
 ```
 agentic.py          Three-agent orchestration: extraction, parallel research, blind review
+library.py          Reference documents: reading, passages, hybrid retrieval
+mcp_server.py       MCP server for Claude and other AI clients
 quick.py            Shared building blocks: agents, anchoring, throttle, cost, reports
 orchestrator.py     Agent invocation with timeouts and sanitized errors
 prompts/            One Markdown instruction file per agent role
@@ -176,7 +195,7 @@ docs/               Architecture, decisions, evaluation results, technical refer
 ## Testing
 
 ```sh
-RUN_LIVE=0 .venv/bin/python -m unittest discover   # 222 offline tests, ~10 s
+RUN_LIVE=0 .venv/bin/python -m unittest discover   # 250 offline tests, ~10 s
 cd web && npm test                                 # frontend tests
 .venv/bin/python -m evals.benchmark --split dev    # offline pipeline benchmark
 ```
@@ -185,6 +204,8 @@ cd web && npm test                                 # frontend tests
 
 - Accuracy has been measured on one script with an answer key. More scored scripts would make the numbers more reliable.
 - Model-written source notes are summaries, not verified quotations, so check important claims yourself.
+- Document retrieval has had one small live test: it found the right passages and caught an error that the attached notes repeated. It has not been measured on large documents. The MCP server has only been tested offline.
+- The Extractor skips personal anecdotes ("our trip took five days"), so those are not checked against your documents.
 - The Critic works from its own knowledge to keep costs down. It can flag disagreements but can't add new evidence.
 - It runs locally and is not set up for hosted deployment.
 

@@ -12,6 +12,15 @@ export interface Evidence {
   passage: string;
   relevance: string;
   observed?: boolean;
+  /** A passage from the author's own reference documents; it has no url. */
+  document?: boolean;
+  excerpt?: string;
+}
+
+export interface ReferenceDocument {
+  id: string;
+  name: string;
+  passages: number;
 }
 
 export interface Review {

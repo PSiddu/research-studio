@@ -691,6 +691,7 @@ LABEL = {"confirmed": "Confirmed by an independent check.",
          "disputed": "Independent checks disagree. Verify this claim yourself.",
          "unconfirmed": "An independent check could not confirm this verdict.",
          "agreed": "Both agents agree, from their own knowledge; no source was checked.",
+         "documented": "Backed by a passage in your documents; no independent source was found.",
          "sourced": "Backed by a source the Fact Checker found; the Critic could not judge it from memory.",
          "resolved": "Only the independent check found evidence; treat as a single check.",
          "failed": "The independent check did not finish.",
@@ -707,6 +708,16 @@ def status_label(finding):
     return LABEL.get(finding.agreement, "")
 
 
+def source_line(s):
+    if s.get("document"):
+        excerpt = " ".join(s["excerpt"].split())
+        excerpt = excerpt[:300] + ("…" if len(excerpt) > 300 else "")
+        return (f"- {s['stance']} · {s['title']} (your document, not an independent source) — "
+                f"{s['note']}\n  > {excerpt}")
+    tag = "found in search" if s["observed"] else "unverified"
+    return f"- {s['stance']} · [{s['title']}](<{s['url']}>) ({tag}) — {s['note']}"
+
+
 def render_quick(run, receipt, mode="quick mode"):
     """Markdown report for a quick-mode or agentic-mode run."""
     status = "Complete" if run.complete else "INCOMPLETE"
@@ -717,6 +728,11 @@ def render_quick(run, receipt, mode="quick mode"):
              f"- Parts that failed — {len(run.failed_parts)}", "",
              "Sources marked unverified were not returned by the model's own search in that call.",
              "Source notes are model summaries, not verified quotations.", ""]
+    documents = getattr(run, "documents", None)
+    if documents:
+        lines[-1:] = ["Passages from your documents are quoted word for word, with spacing simplified.", "",
+                      f"**Your documents** — {', '.join(documents['names'])} "
+                      f"(searched by {documents['method']}; {documents['used']} passage{'' if documents['used'] == 1 else 's'} used)", ""]
     for f in run.findings:
         verdict = ("Disputed" if f.agreement == "disputed"
                    else f.final_verdict or "Not checked")
@@ -726,15 +742,11 @@ def render_quick(run, receipt, mode="quick mode"):
                   f"**Claim** — {f.claim}", "", f.final_explanation, ""]
         if f.correction:
             lines += [f"**Suggested fix** — {f.correction}", ""]
-        for s in f.sources:
-            tag = "found in search" if s["observed"] else "unverified"
-            lines.append(f"- {s['stance']} · [{s['title']}](<{s['url']}>) ({tag}) — {s['note']}")
+        lines += [source_line(s) for s in f.sources]
         if f.second:
             who = "Second opinion" if mode == "quick mode" else "Critic"
             lines += ["", f"**{who} — {f.second['verdict']}** — {f.second['explanation']}"]
-            for s in f.second["sources"]:
-                tag = "found in search" if s["observed"] else "unverified"
-                lines.append(f"- {s['stance']} · [{s['title']}](<{s['url']}>) ({tag}) — {s['note']}")
+            lines += [source_line(s) for s in f.second["sources"]]
         label = status_label(f)
         if label:
             lines += ["", f"*{label}*"]

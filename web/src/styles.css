@@ -278,3 +278,11 @@ code { background: rgba(0, 0, 0, 0.06); padding: 0 4px; border-radius: 4px; }
 .card.tone-disputed { border-left-color: #8430ce; }
 .badge.tone-disputed { background: #f3e8fd; color: #8430ce; }
 .dot.tone-disputed { background: #8430ce; }
+
+.references { width: 320px; }
+.references ul { list-style: none; margin: 10px 0; padding: 0; }
+.references li { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+.references .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.references .muted { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.references p { margin: 8px 0; }
+.excerpt { margin: 6px 0; padding: 4px 10px; border-left: 3px solid var(--line); color: var(--muted); max-height: 140px; overflow: auto; }

@@ -3,6 +3,7 @@ import * as api from "./api.ts";
 import { liveView, mergeResults, normalizeNewlines, paragraphAt, shiftComments, shiftSkipped } from "./anchors.ts";
 import { CommentCard } from "./CommentCard.tsx";
 import { Editor } from "./Editor.tsx";
+import { References } from "./References.tsx";
 import { loadDoc, loadJob, saveDoc, saveJob } from "./storage.ts";
 import { Summary } from "./Summary.tsx";
 import type { ActiveJob, ChatMessage, CheckResult, Doc, DocComment, Estimate, Health, Job, Mode } from "./types.ts";
@@ -33,6 +34,7 @@ export default function App() {
   const callLimit = limits[mode];
   const setCallLimit = (value: number) => setLimits((l) => ({ ...l, [mode]: value }));
   const [settings, setSettings] = useState(false);
+  const [references, setReferences] = useState(false);
   const [tops, setTops] = useState<Record<string, number>>({});
   const [flash, setFlash] = useState<{ start: number; end: number } | null>(null);
 
@@ -300,7 +302,7 @@ export default function App() {
   const costNote = demo ? "Demo mode: no API calls" : "Each message uses your OpenAI API";
 
   return (
-    <div className="app" onClick={() => settings && setSettings(false)}>
+    <div className="app" onClick={() => { setSettings(false); setReferences(false); }}>
       <header className="topbar">
         <div className="brand">
           <span className="logo">✓</span>
@@ -316,11 +318,13 @@ export default function App() {
           <button className="btn" onClick={() => fileInput.current?.click()} disabled={locked}>Open file</button>
           <input ref={fileInput} type="file" hidden accept=".docx,.txt,.md,.markdown"
             onChange={(e) => { const f = e.target.files?.[0]; if (f) open(f); e.target.value = ""; }} />
+          <References open={references} locked={locked} quick={mode === "quick"} onError={setError}
+            onToggle={() => { setReferences(!references); setSettings(false); }} />
           {doc.lastCheck ? (
             <a className="btn" href={api.reportUrl(doc.lastCheck.jobId)} download>Download report</a>
           ) : null}
           <div className="settings-wrap" onClick={(e) => e.stopPropagation()}>
-            <button className="btn icon-btn" aria-label="Settings" onClick={() => setSettings(!settings)}>⚙</button>
+            <button className="btn icon-btn" aria-label="Settings" onClick={() => { setSettings(!settings); setReferences(false); }}>⚙</button>
             {settings ? (
               <div className="popover">
                 <fieldset className="modes">

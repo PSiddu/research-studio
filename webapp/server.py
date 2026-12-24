@@ -27,6 +27,7 @@ import zipfile
 
 from agents import Runner
 
+from library import MAX_DOCUMENTS, Library, openai_embed, read_document
 from main import docx_text
 from reporting import render_script
 from scripts import MAX_AGENT_CALLS, MAX_CHARACTERS, MAX_UNITS, index_units, receipt, run_script
@@ -64,6 +65,7 @@ class Job:
     created: float = field(default_factory=time.time)
     future: object = None
     live: object = None
+    library: object = None
     partial: dict | None = None
 
     def snapshot(self):
@@ -112,6 +114,8 @@ class App:
     def __init__(self, runner=Runner.run, chat_runner=Runner.run, demo=False, port=8765):
         self.runner, self.chat_runner, self.demo, self.port = runner, chat_runner, demo, port
         self.jobs: dict[str, Job] = {}
+        # Reference documents stay in this process's memory only, in attach order.
+        self.documents: dict[str, object] = {}
         self.lock = threading.Lock()
         # One event loop for the whole process. The Agents SDK shares one HTTP
         # client whose pooled connections are bound to the loop that opened
@@ -152,6 +156,24 @@ class App:
                 "mode_limits": {"agentic": agentic.MAX_CALL_LIMIT, "quick": quick.MAX_CALL_LIMIT,
                                 "legacy": MAX_AGENT_CALLS}}
 
+    def document_list(self):
+        with self.lock:
+            return [{"id": key, "name": d.name, "passages": len(d.passages)}
+                    for key, d in self.documents.items()]
+
+    def attach(self, data):
+        name, raw = file_bytes(data)
+        document = read_document(name, raw)
+        with self.lock:
+            if len(self.documents) >= MAX_DOCUMENTS:
+                raise WorkflowError(f"Attach at most {MAX_DOCUMENTS} documents.")
+            Library([*self.documents.values(), document], None)  # Enforces the total size limit.
+            self.documents[uuid.uuid4().hex] = document
+
+    def detach(self, key):
+        with self.lock:
+            self.documents.pop(key, None)
+
     def start(self, text, call_limit, mode="agentic", careful=False):
         with self.lock:
             running = sum(job.status == "running" for job in self.jobs.values())
@@ -162,6 +184,9 @@ class App:
                     del self.jobs[old.id]
             job = Job(uuid.uuid4().hex, text, call_limit, mode)
             job.careful = bool(careful) and mode == "agentic"
+            if mode == "agentic" and self.documents:
+                job.library = Library(list(self.documents.values()),
+                                      None if self.demo else openai_embed, quick.log_problem)
             self.jobs[job.id] = job
             job.future = self.submit(self.execute(job))
         return job
@@ -182,7 +207,7 @@ class App:
             elif job.mode == "agentic":
                 script = await agentic.run_agentic(job.text, self.runner, call_limit=job.call_limit,
                                                    progress=progress, on_update=started,
-                                                   careful=job.careful)
+                                                   careful=job.careful, library=job.library)
                 job.result = quick_json(script, job.text)
             else:
                 script = await run_script(job.text, self.runner, call_limit=job.call_limit,
@@ -228,7 +253,7 @@ def parse_limit(value):
     return value
 
 
-def import_file(data):
+def file_bytes(data):
     name, encoded = data.get("name"), data.get("data")
     if not isinstance(name, str) or not isinstance(encoded, str):
         raise WorkflowError("Choose a file to open.")
@@ -236,6 +261,11 @@ def import_file(data):
         raw = base64.b64decode(encoded, validate=True)
     except (binascii.Error, ValueError):
         raise WorkflowError("Could not read the file.") from None
+    return name, raw
+
+
+def import_file(data):
+    name, raw = file_bytes(data)
     suffix = Path(name).suffix.lower()
     if suffix == ".docx":
         try:
@@ -303,6 +333,8 @@ def handler_for(app):
             path = self.path.split("?", 1)[0]
             if path == "/api/health":
                 return self.send_json(HTTPStatus.OK, app.health())
+            if path == "/api/documents":
+                return self.send_json(HTTPStatus.OK, {"documents": app.document_list()})
             match = re.fullmatch(r"/api/checks/([0-9a-f]{32})(/report\.md)?", path)
             if match:
                 job = self.job(match[1])
@@ -382,6 +414,13 @@ def handler_for(app):
                         app.cancel(job)
                         self.send_json(HTTPStatus.OK, job.view())
                     return
+                if path == "/api/documents":
+                    app.attach(data)
+                    return self.send_json(HTTPStatus.OK, {"documents": app.document_list()})
+                match = re.fullmatch(r"/api/documents/([0-9a-f]{32})/remove", path)
+                if match:
+                    app.detach(match[1])
+                    return self.send_json(HTTPStatus.OK, {"documents": app.document_list()})
                 if path == "/api/import":
                     return self.send_json(HTTPStatus.OK, {"text": import_file(data)})
                 if path == "/api/chat":

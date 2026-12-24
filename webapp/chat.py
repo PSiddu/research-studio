@@ -66,6 +66,8 @@ def comment_context(comment):
             raise WorkflowError("Invalid evidence.")
         rows.append({key: text_field(row.get(key), "evidence")
                      for key in ("title", "url", "stance", "passage", "relevance")})
+        if row.get("excerpt"):  # Exact text from one of the author's own documents.
+            rows[-1]["excerpt"] = text_field(row["excerpt"], "evidence")
     review = comment.get("review")
     if review is not None:
         if not isinstance(review, dict):

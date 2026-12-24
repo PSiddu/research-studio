@@ -323,3 +323,12 @@ Change tested: the Extractor names numbered sentences instead of copying quotes 
 - 16 correct / 4 misses / 1 wrong vs 16/3/2. Script errors flagged 3/3 vs 2/3. No false claim Supported. One run each.
 - Placement: all 47 sentence numbers the model gave were right; the safeguard wrongly moved one short sentence and was then fixed (0 of 95 placements across both runs moved after the fix). Details in the ledger's scores.md.
 - Kept.
+
+## Reference document live run (tag `rag-rideau-1`, 2026-12-24), lead-scored
+
+Test: a synthetic 8-claim Rideau Canal script with a 7-passage notes file, written for this test. Expected answers were registered first (`.evals/rag/rideau-expected.json`) and not edited afterwards. The notes repeat one script error on purpose (UNESCO listing dated 1997; it was 2007). Ledger `f10fede8…`, $0.50 authorized, $0.0525 charged.
+- Complete, 3 calls, 24.9 s. Embeddings cost $0.00002. The Fact Checker cost $0.043, including the passage text. Its output was capped at 8,000 tokens so the worst case fit the budget; it used 1,064.
+- All 6 extracted claims got the expected verdict. **The planted error was caught**: Contradicted from UNESCO's own page, with the notes' passage shown as conflicting.
+- 2 of 8 expected claims were never extracted (boats counted while filming, length of the author's trip). The Extractor prompt excludes the narrator's personal anecdotes, so this is existing behaviour that the answer key overlooked. They were the only claims resting on the document alone, so the `documented` label is still unproven live.
+- Retrieval: for the 4 extracted claims with a matching passage, it was in the top 2 every time (first for 3). Everest got no passages, and the gear and baking passage was never offered. Weakly related passages were offered for the other claims, but the Fact Checker cited none that did not fit.
+- Limits: one run on one small, purpose-written script. It does not measure accuracy on real scripts or large documents, and there was no matching run without the document.

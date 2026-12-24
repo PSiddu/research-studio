@@ -57,3 +57,11 @@ The active skill on disk still describes an unconditional three-role loop for si
 - The user requires under $0.25 per script with no hard stop. They chose a Critic without search over a Critic limited to doubtful claims. Trade-off: the Critic can only flag disagreements and no longer independently confirms with sources; the Fact Checker's observed sources carry the evidence.
 - Rate limits are handled by waiting it out with backoff, and the run halves its concurrency on each rate limit. Failing fast was rejected because the user's account hit rate limits at 6 concurrent calls.
 
+## Reference documents (RAG) and MCP server (2026-12-24)
+
+- The user approved building both, with hybrid retrieval (embeddings plus keywords), the `mcp` and `pypdf` dependencies, and document support in the editor, CLI and MCP.
+- Documents are the author's own material and may be where a script's mistake came from. They inform the Fact Checker but never count as independent confirmation, and web search stays on.
+- Plain Python retrieval over in-memory vectors was enough for a 1,000,000-character limit, so no vector database or RAG framework was added.
+- The Critic does not see documents: it stays blind, and a shared wrong document cannot sway both reviewers.
+- MCP tools take text, not file paths, so a client cannot be steered into reading other local files. The session check limit bounds spending.
+- The Extractor keeps skipping the narrator's personal anecdotes when documents are attached (user, after the live test skipped two such claims).
