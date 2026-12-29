@@ -8,7 +8,7 @@
 ![OpenAI Agents SDK](https://img.shields.io/badge/OpenAI_Agents_SDK-0.27-412991)
 ![Tests](https://img.shields.io/badge/tests-267_offline_%2B_9_frontend-brightgreen)
 
-> **Under 2 minutes and about $0.23 for a 1,500-word script.** On a script with a pre-registered answer key, it caught the script's real errors and never marked a false claim as true.
+> **About two minutes and $0.23 for a 1,500-word script.** On a script with a pre-registered answer key, it caught the script's real errors and never marked a false claim as true.
 
 ---
 
@@ -142,7 +142,11 @@ Or use the command line, which writes a Markdown report:
 .venv/bin/python main.py --file script.docx --careful    # Fact Checkers reason more carefully
 .venv/bin/python main.py --file script.docx --mode quick # one-pass check + blind second check
 .venv/bin/python main.py --file script.docx --docs notes.pdf brief.docx  # consult your documents
+.venv/bin/python main.py --file script.docx --mode legacy  # original sentence-level pipeline
+.venv/bin/python main.py --stdin < script.md               # read the script from standard input
 ```
+
+`--call-limit N` caps the AI calls in any mode (up to 400). The command line has no dollar cap of its own, so the call limit is the spending bound.
 
 ### Reference documents
 
@@ -186,17 +190,28 @@ Then ask Claude to fact-check a script. To attach documents, add `"--docs", "/fu
 |---|---|---|
 | `OPENAI_API_KEY` | — | Required for real checks |
 | `OPENAI_STRONG_MODEL` | `gpt-6.2-sol` | Model for all three agents and quick mode |
+| `OPENAI_STRONG_EFFORT` | `medium` | Default reasoning effort for strong-model calls (some roles use less) |
 | `OPENAI_CHECKER_EFFORT` | `low` | Fact Checker reasoning effort (`medium` = careful) |
 | `OPENAI_MODEL` | `gpt-4.1-mini` | Comment chat and legacy pipeline |
+| `OPENAI_SELECTION_MODEL`, `OPENAI_REASONING_EFFORT` | `OPENAI_MODEL`, none | Legacy pipeline: evidence-selection model and reasoning effort |
 
 ## Project structure
 
 ```
+main.py             Command-line entry point for every mode; writes a Markdown report
 agentic.py          Three-agent orchestration: extraction, parallel research, blind review
 library.py          Reference documents: reading, passages, hybrid retrieval
 mcp_server.py       MCP server for Claude and other AI clients
 quick.py            Shared building blocks: agents, anchoring, throttle, cost, reports
 orchestrator.py     Agent invocation with timeouts and sanitized errors
+scripts.py          Script input (.docx/.md/.txt), sentence indexing, call budget
+script_parts.py     Splitting a script into independently checked parts
+validation.py       Shared safety checks: URLs, provenance, publication rules
+schemas.py          Structured-output contracts shared by the agents
+script_stages.py    Legacy pipeline: per-claim stages, retries and reconciliation
+script_phases.py    Legacy pipeline: search, then tool-free evidence selection
+sources.py          Legacy pipeline: source and passage tracking
+reporting.py        Markdown report rendering
 prompts/            One Markdown instruction file per agent role
 webapp/             Local HTTP API, job runner, streaming snapshots, comment chat
 web/src/            React + TypeScript editor (comments, chat, progress, settings)
